@@ -11,7 +11,7 @@
 | **Dataset Wajib** | `Sepsis Cases - Event Log.xes` (4TU.ResearchData, `doi:10.4121/uuid:915d2bfb-7e84-49ad-a286-dc35f063a460`) |
 | **Jumlah Case / Event / Aktivitas** | **1.050 case** · **15.214 event** · **16 aktivitas unik** · **846 varian trace** |
 | **Pemetaan Atribut Utama** | Case ID = `case:concept:name` · Activity = `concept:name` · Timestamp = `time:timestamp` (UTC) |
-| **Atribut Organisasi Terdeteksi** | `org:group` (25 grup/departemen klinis unik); `lifecycle:transition` (`complete`) |
+| **Atribut Organisasi Terdeteksi** | `org:group` (26 grup/departemen klinis unik); `lifecycle:transition` (`complete`) |
 | **Kebijakan Preprocessing & Urutan** | Konsisten & identik pada kedua algoritma: pengurutan stabil `mergesort` berdasarkan `time:timestamp` (UTC) dengan *tie-break* posisi asli pada berkas XES |
 | **Versi PM4Py** | `2.7.23.15` |
 | **Versi Python & GUI** | Python `3.13.7` (64-bit) · PySide6 (Qt6) · Pandas · PuLP + CBC ILP Solver |

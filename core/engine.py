@@ -126,6 +126,7 @@ class AnalysisEngine:
         soundness_timeout_sec: float = DEFAULT_SOUNDNESS_TIMEOUT_SEC,
         progress_cb: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
+        filter_case_ids: set[str] | None = None,
     ) -> DiscoveryModelResult:
         """Run Process Discovery + Soundness + 4 Quality Metrics on the active log."""
         if self.log is None:
@@ -142,9 +143,15 @@ class AnalysisEngine:
             evaluate_metrics=True,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
+            filter_case_ids=filter_case_ids,
         )
         self.active_discovery = res
-        run_id = f"{res.algorithm_key}_{'sub' + str(res.evaluated_cases) if res.is_subset else 'full'}"
+        suffix = (
+            f"filter{res.evaluated_cases}_{len(self.discovery_runs) + 1}"
+            if filter_case_ids is not None
+            else (f"sub{res.evaluated_cases}" if res.is_subset else "full")
+        )
+        run_id = f"{res.algorithm_key}_{suffix}"
         self.discovery_runs[run_id] = res
         return res
 

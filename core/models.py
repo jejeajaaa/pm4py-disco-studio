@@ -115,6 +115,7 @@ class OverviewStats:
     activity_df: pd.DataFrame
     variant_df: pd.DataFrame
     case_durations_df: pd.DataFrame
+    resource_df: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 @dataclass
@@ -213,6 +214,7 @@ class DiscoveryModelResult:
     evaluation_seconds: float = 0.0
     created_at: str = ""
     interpretation_text: str = ""
+    activity_frequencies: dict[str, int] = field(default_factory=dict)
 
 
 def format_int_id(value: int) -> str:

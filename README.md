@@ -108,6 +108,14 @@ Atau klik ganda berkas `run.bat` pada Windows setelah `.venv` terpasang.
 
 ---
 
+## Filter Event Log Umum (Disco-style)
+
+Gunakan tombol **Filter** di bar atas atau pintasan `Ctrl+F` untuk menyusun satu atau lebih kondisi dari atribut XES dan atribut case. Filter mendukung pencocokan teks, kesetaraan, nilai angka, tanggal/waktu, nilai kosong, jumlah event, serta durasi case. Kondisi digabungkan dengan **AND**; untuk rentang tanggal atau angka, tambahkan kondisi batas bawah dan batas atas.
+
+Filter yang aktif memperbarui halaman **Statistics** dan **Cases**, lalu membatasi data yang dipakai halaman **Discovery**. Cakupan filter ditampilkan pada tombol Filter dan label hasil discovery. Tombol **Reset** mengembalikan seluruh case. Soal BPIC17 tetap dihitung terhadap log aktif sesuai definisi latihan.
+
+Halaman **Statistics** menyajikan navigasi Overview / Activity / Resource / Other Attribute, grafik frekuensi, ringkasan metrik, dan tabel Cases / Variants. Pada **Map**, zoom dapat diatur dengan slider dan aktivitas dapat dicari. **Cases** menyediakan tampilan trace Graph atau Table dengan kartu event, timestamp, resource/grup, dan jeda antar-event.
+
 ## Menjalankan Pengujian Otomatis (`pytest`)
 
 ```powershell

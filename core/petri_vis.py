@@ -30,6 +30,8 @@ class PetriNodeLayout:
     in_degree: int = 0
     out_degree: int = 0
     is_isolated: bool = False
+    freq_count: int | None = None
+    heat_ratio: float = 0.0
     tooltip: str = ""
 
 
@@ -145,16 +147,33 @@ def _compute_arrowhead(
     ]
 
 
+def _disco_transition_colors(heat: float, is_isolated: bool) -> tuple[str, str, str, str]:
+    """Return (fill_hex, stroke_hex, text_hex, subtext_hex) following Fluxicon Disco blue heatmap."""
+    if is_isolated:
+        return ("#FFF0F2", "#D62C43", "#7F1D1D", "#B91C1C")
+    h = max(0.0, min(1.0, heat))
+    if h >= 0.72:
+        return ("#235A96", "#153E6B", "#FFFFFF", "#DCEAFB")
+    if h >= 0.42:
+        return ("#4A89C8", "#235A96", "#FFFFFF", "#EBF4FF")
+    if h >= 0.18:
+        return ("#BBD8F7", "#3B77B5", "#1A202C", "#2C5282")
+    return ("#E6F0FC", "#5A8EC4", "#1A202C", "#4A5568")
+
+
 def build_petri_layout(
     net: Any,
     im: Any,
     fm: Any,
     title: str = "",
     subtitle: str = "",
+    activity_frequencies: dict[str, int] | None = None,
 ) -> PetriGraphLayout:
     """Compute clean Sugiyama left-to-right layout for any PM4Py Petri net and markings."""
     im_dict = dict(im) if im else {}
     fm_dict = dict(fm) if fm else {}
+    freq_map = dict(activity_frequencies) if activity_frequencies else {}
+    max_freq = max(freq_map.values(), default=0)
 
     # Deterministic ordering of places & transitions
     places_sorted = sorted(
@@ -208,12 +227,19 @@ def build_petri_layout(
         lbl = getattr(t, "label", None)
         if lbl is not None:
             disp = str(lbl)
-            w = max(104.0, min(230.0, len(disp) * 7.5 + 28.0))
-            h = 38.0
+            freq_val = int(freq_map[disp]) if disp in freq_map else None
+            heat = (float(freq_val) / float(max_freq)) if (freq_val is not None and max_freq > 0) else 0.15
+            w = max(118.0, min(236.0, len(disp) * 7.6 + 34.0))
+            h = 46.0 if freq_val is not None else 38.0
             kind = "transition"
-            tip = f"Transition (Aktivitas): {disp}\nID Internal: {raw_name}"
+            freq_txt = f"{freq_val:,}".replace(",", ".") if freq_val is not None else ""
+            tip_freq = f"\nFrekuensi di Log: {freq_txt} event" if freq_txt else ""
+            tip = f"Transition (Aktivitas): {disp}{tip_freq}\nID Internal: {raw_name}"
         else:
             disp = "τ"
+            freq_val = None
+            heat = 0.0
+            freq_txt = ""
             w = 20.0
             h = 36.0
             kind = "silent"
@@ -222,11 +248,13 @@ def build_petri_layout(
             "kind": kind,
             "name": raw_name,
             "display_label": disp,
-            "sub_label": "",
+            "sub_label": freq_txt,
             "width": w,
             "height": h,
             "initial_tokens": 0,
             "final_tokens": 0,
+            "freq_count": freq_val,
+            "heat_ratio": heat,
             "tooltip": tip,
         }
 
@@ -481,6 +509,8 @@ def build_petri_layout(
                 in_degree=len(adj_in[nid]),
                 out_degree=len(adj_out[nid]),
                 is_isolated=False,
+                freq_count=sp.get("freq_count"),
+                heat_ratio=float(sp.get("heat_ratio", 0.0)),
                 tooltip=sp["tooltip"] + f"\nArc masuk: {len(adj_in[nid])} · Arc keluar: {len(adj_out[nid])}",
             )
             cur_y += slot_h + row_gap
@@ -493,7 +523,7 @@ def build_petri_layout(
         isolated_banner_y = margin_top + main_band_h + 36.0
         iso_y = isolated_banner_y + 44.0
         iso_x = margin_x
-        row_max_h = 44.0
+        row_max_h = 46.0
         for nid in isolated_ids:
             sp = node_specs[nid]
             if iso_x + sp["width"] > max(main_graph_w - margin_x, 760.0) and iso_x > margin_x:
@@ -516,6 +546,8 @@ def build_petri_layout(
                 in_degree=0,
                 out_degree=0,
                 is_isolated=True,
+                freq_count=sp.get("freq_count"),
+                heat_ratio=float(sp.get("heat_ratio", 0.0)),
                 tooltip=sp["tooltip"] + "\nStatus struktur: Terisolasi (0 arc masuk, 0 arc keluar)",
             )
             iso_x += sp["width"] + 24.0
@@ -737,17 +769,26 @@ def render_petri_svg(layout: PetriGraphLayout, include_header: bool = True) -> s
         else:
             rx = n.x - n.width / 2.0
             ry = n.y - n.height / 2.0
-            fill = "#FFF5F6" if n.is_isolated else "#F8F8FB"
-            stroke = "#E5384F" if n.is_isolated else "#232329"
+            fill, stroke, txt_col, sub_col = _disco_transition_colors(n.heat_ratio, n.is_isolated)
             parts.append(
                 f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{n.width:.1f}" height="{n.height:.1f}" '
-                f'rx="6" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
+                f'rx="7" fill="{fill}" stroke="{stroke}" stroke-width="1.6"/>'
             )
             disp_txt = n.display_label if len(n.display_label) <= 28 else (n.display_label[:26] + "…")
-            parts.append(
-                f'<text x="{n.x:.1f}" y="{n.y + 4.5:.1f}" font-size="11.5" font-weight="600" '
-                f'text-anchor="middle" fill="#121214">{html.escape(disp_txt)}</text>'
-            )
+            if n.sub_label:
+                parts.append(
+                    f'<text x="{n.x:.1f}" y="{n.y - 2.0:.1f}" font-size="11.5" font-weight="700" '
+                    f'text-anchor="middle" fill="{txt_col}">{html.escape(disp_txt)}</text>'
+                )
+                parts.append(
+                    f'<text class="mono" x="{n.x:.1f}" y="{n.y + 13.0:.1f}" font-size="10.5" font-weight="600" '
+                    f'text-anchor="middle" fill="{sub_col}">{html.escape(n.sub_label)}</text>'
+                )
+            else:
+                parts.append(
+                    f'<text x="{n.x:.1f}" y="{n.y + 4.5:.1f}" font-size="11.5" font-weight="700" '
+                    f'text-anchor="middle" fill="{txt_col}">{html.escape(disp_txt)}</text>'
+                )
 
     parts.append("</g></svg>")
     return "\n".join(parts)

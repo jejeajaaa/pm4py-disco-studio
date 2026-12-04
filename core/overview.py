@@ -93,6 +93,33 @@ def compute_overview(log: EventLogData) -> OverviewStats:
     start_time = df["time:timestamp"].min() if len(df) > 0 else None
     end_time = df["time:timestamp"].max() if len(df) > 0 else None
 
+    # Resource / Organizational Group statistics (Disco Resources tab)
+    res_col = None
+    if "org:resource" in df.columns:
+        res_col = "org:resource"
+    elif "org:group" in df.columns:
+        res_col = "org:group"
+
+    res_rows = []
+    if res_col is not None and len(df) > 0:
+        clean_r = df[res_col].fillna("(kosong)").astype(str).str.strip()
+        clean_r = clean_r.replace({"": "(kosong)", "nan": "(kosong)", "None": "(kosong)"})
+        r_ev_counts = clean_r.value_counts()
+        r_case_counts = df.assign(_r=clean_r).groupby("_r", sort=False)["case:concept:name"].nunique().to_dict()
+        col_title = "Resource (org:resource)" if res_col == "org:resource" else "Departemen / Grup (org:group)"
+        for r_val, ev_c in r_ev_counts.items():
+            c_cnt = int(r_case_counts.get(r_val, 0))
+            pct_ev = (int(ev_c) / log.total_events * 100.0) if log.total_events > 0 else 0.0
+            res_rows.append(
+                {
+                    col_title: str(r_val),
+                    "Event": int(ev_c),
+                    "% Event": round(pct_ev, 2),
+                    "Case Terlibat": c_cnt,
+                }
+            )
+    resource_df = pd.DataFrame(res_rows)
+
     return OverviewStats(
         total_cases=log.total_cases,
         total_events=log.total_events,
@@ -109,4 +136,5 @@ def compute_overview(log: EventLogData) -> OverviewStats:
         activity_df=activity_df,
         variant_df=variant_df,
         case_durations_df=cd.copy(),
+        resource_df=resource_df,
     )

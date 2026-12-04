@@ -60,6 +60,8 @@ class DataFrameTableModel(QAbstractTableModel):
         self._is_int: list[bool] = []
         self._is_dt: list[bool] = []
         self._is_mono: list[bool] = []
+        self._col_max: list[float] = []
+        self._show_bar: list[bool] = []
         self._rebuild_arrays()
 
     def _rebuild_arrays(self) -> None:
@@ -70,6 +72,8 @@ class DataFrameTableModel(QAbstractTableModel):
         self._is_int = []
         self._is_dt = []
         self._is_mono = []
+        self._col_max = []
+        self._show_bar = []
         for col in df.columns:
             ser = df[col]
             dtype = ser.dtype
@@ -86,8 +90,19 @@ class DataFrameTableModel(QAbstractTableModel):
             low = str(col).lower()
             self._is_mono.append(any(h in low for h in MONO_HINTS))
 
+            # Enable Disco inline bar for frequency/duration/percentage numeric columns (not index/# or position)
+            can_bar = is_num and low not in ("#", "posisi", "panjang trace") and len(ser) > 0
+            self._show_bar.append(can_bar)
+            if can_bar:
+                try:
+                    mx = float(np.nanmax(ser.to_numpy(dtype=np.float64, copy=False)))
+                    self._col_max.append(mx if mx > 0 else 0.0)
+                except Exception:
+                    self._col_max.append(0.0)
+            else:
+                self._col_max.append(0.0)
+
             if is_dt:
-                # Pre-format datetime only on demand via Timestamp array? Store datetime series directly
                 self._col_arrays.append(ser)
             else:
                 self._col_arrays.append(ser.to_numpy(copy=False))
@@ -243,17 +258,39 @@ class DataFrameTableModel(QAbstractTableModel):
                 return self._muted_brush
             return None
 
+        if role == Qt.ItemDataRole.UserRole:
+            if 0 <= col < len(self._show_bar) and self._show_bar[col] and self._col_max[col] > 0:
+                raw_v = self._col_arrays[col][row]
+                if raw_v is not None and not pd.isna(raw_v):
+                    return max(0.0, min(1.0, float(raw_v) / self._col_max[col]))
+            return None
+
         return None
 
 
 class _RowSeparatorDelegate(QStyledItemDelegate):
-    """Lightweight delegate drawing only a 1px horizontal row border without overriding BackgroundRole."""
+    """Fluxicon Disco table delegate rendering crisp medium-blue inline bars (#7399D0) + subtle row borders."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._pen = QPen(QColor(COLORS["border"]), 1)
+        self._pen = QPen(QColor("#E2E6EE"), 1)
+        self._bar_brush = QBrush(QColor(115, 153, 208, 125))
+        self._bar_brush_sel = QBrush(QColor(255, 255, 255, 85))
 
     def paint(self, painter, option, index) -> None:
+        ratio = index.data(Qt.ItemDataRole.UserRole)
+        if isinstance(ratio, float) and ratio > 0.005:
+            painter.save()
+            r = option.rect.adjusted(2, 4, -2, -4)
+            bar_w = max(3, int(round(r.width() * ratio)))
+            bar_rect = r.adjusted(r.width() - bar_w, 0, 0, 0)
+            from PySide6.QtWidgets import QStyle
+            is_sel = bool(option.state & QStyle.StateFlag.State_Selected)
+            painter.setBrush(self._bar_brush_sel if is_sel else self._bar_brush)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRect(bar_rect)
+            painter.restore()
+
         super().paint(painter, option, index)
         painter.save()
         painter.setPen(self._pen)
@@ -265,12 +302,12 @@ class _RowSeparatorDelegate(QStyledItemDelegate):
 def configure_fast_table(
     table: QTableView,
     model: DataFrameTableModel,
-    row_height: int = 34,
+    row_height: int = 26,
     sample_rows: int = 40,
 ) -> None:
     """Size columns in O(sample_rows) (~1ms) instead of ResizeToContents O(all_rows)."""
     table.setShowGrid(False)
-    table.setAlternatingRowColors(False)
+    table.setAlternatingRowColors(True)
     table.setWordWrap(False)
     if not isinstance(table.itemDelegate(), _RowSeparatorDelegate):
         table.setItemDelegate(_RowSeparatorDelegate(table))
@@ -320,8 +357,28 @@ def format_trace_for_display(trace_df: pd.DataFrame, show_extra_attrs: bool = Fa
     else:
         data["#"] = np.arange(1, len(trace_df) + 1, dtype=np.int64)
 
-    data["Timestamp"] = trace_df["time:timestamp"].reset_index(drop=True)
+    ts_reset = trace_df["time:timestamp"].reset_index(drop=True)
+    data["Timestamp"] = ts_reset
     data["Aktivitas"] = trace_df["concept:name"].to_numpy(copy=False)
+
+    # Compute relative step duration (Fluxicon Disco trace timeline style)
+    deltas: list[str] = []
+    if len(ts_reset) > 0:
+        ts_list = ts_reset.tolist()
+        for i in range(len(ts_list)):
+            if i == 0:
+                deltas.append("start")
+            else:
+                sec = max(0.0, (ts_list[i] - ts_list[i - 1]).total_seconds())
+                if sec < 60:
+                    deltas.append(f"+{int(round(sec))} dtk")
+                elif sec < 3600:
+                    deltas.append(f"+{format_float_id(sec / 60.0, 1)} mnt")
+                elif sec < 86400:
+                    deltas.append(f"+{format_float_id(sec / 3600.0, 1)} jam")
+                else:
+                    deltas.append(f"+{format_float_id(sec / 86400.0, 1)} hari")
+    data["Δ Waktu"] = deltas
 
     if "lifecycle:transition" in trace_df.columns:
         data["Lifecycle"] = trace_df["lifecycle:transition"].fillna("").to_numpy(copy=False)

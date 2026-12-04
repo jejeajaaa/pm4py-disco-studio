@@ -1,9 +1,10 @@
-"""Main desktop window integrating General-Purpose XES Import, Discovery & Evaluation (Tahap 2), and BPIC17 (Tahap 1)."""
+"""Main desktop window implementing authentic Fluxicon Disco 4.2.x Brushed-Silver Top Bar & Gray Footer."""
 
 from __future__ import annotations
 
 import os
 
+import pm4py
 from PySide6.QtCore import QSize, Qt, QThreadPool
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -35,8 +36,8 @@ from core.models import (
     format_int_id,
 )
 from core.overview import compute_overview
-from gui.dialog_about import AboutDialog
-from gui.icons import make_nav_icon
+from gui.dialog_about import APP_VERSION, AboutDialog
+from gui.icons import make_mono_icon, make_nav_icon
 from gui.page_data import DataPage
 from gui.page_discovery import DiscoveryPage
 from gui.page_ekspor import EksporPage
@@ -47,12 +48,12 @@ from gui.workers import FunctionWorker
 
 
 class MainWindow(QMainWindow):
-    """Unified Process Mining Desktop Window (Tahap 1 & Tahap 2)."""
+    """Unified Fluxicon Disco-styled Process Mining Desktop Window (Tahap 1 & Tahap 2)."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PM4Py Process Mining Studio — Tahap 1 & Tahap 2")
-        self.resize(1320, 820)
+        self.setWindowTitle("Disco · PM4Py Process Mining Studio — Tahap 1 & Tahap 2")
+        self.resize(1340, 820)
         self.setMinimumSize(1080, 680)
 
         self.engine = AnalysisEngine()
@@ -68,73 +69,72 @@ class MainWindow(QMainWindow):
         outer_lay.setContentsMargins(0, 0, 0, 0)
         outer_lay.setSpacing(0)
 
-        shell = QFrame()
-        shell.setObjectName("appShell")
-        shell.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        shell_lay = QHBoxLayout(shell)
-        shell_lay.setContentsMargins(0, 0, 0, 0)
-        shell_lay.setSpacing(0)
-        outer_lay.addWidget(shell)
+        # ---- 1. AUTHENTIC FLUXICON DISCO BRUSHED-SILVER TOP HEADER BAR ----
+        header = QFrame()
+        header.setObjectName("discoHeader")
+        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        header.setFixedHeight(48)
+        h_lay = QHBoxLayout(header)
+        h_lay.setContentsMargins(12, 0, 16, 0)
+        h_lay.setSpacing(8)
 
-        # ---- Left Sidebar (226px fixed) ----
-        sidebar = QFrame()
-        sidebar.setObjectName("sidebar")
-        sidebar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        sidebar.setFixedWidth(226)
-        sb_lay = QVBoxLayout(sidebar)
-        sb_lay.setContentsMargins(12, 16, 12, 12)
-        sb_lay.setSpacing(2)
+        self.btn_open = QPushButton("")
+        self.btn_open.setProperty("chromeIconBtn", "true")
+        self.btn_open.setIcon(make_mono_icon("open_folder", "#4A4A4A", 20))
+        self.btn_open.setIconSize(QSize(20, 20))
+        self.btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open.setToolTip("Open / Import Event Log XES (Ctrl+O)")
+        h_lay.addWidget(self.btn_open)
 
-        app_title = QLabel("PM4Py Studio")
-        app_title.setObjectName("appTitle")
-        app_title.setContentsMargins(10, 4, 10, 2)
-        sb_lay.addWidget(app_title)
+        self.lbl_dataset_pill = QLabel("No dataset loaded")
+        self.lbl_dataset_pill.setObjectName("discoDatasetPill")
+        self.lbl_dataset_pill.setMinimumWidth(190)
+        self.lbl_dataset_pill.setMaximumWidth(280)
+        h_lay.addWidget(self.lbl_dataset_pill)
 
-        app_sub = QLabel("Process Mining Desktop")
-        app_sub.setProperty("role", "metaMuted")
-        app_sub.setContentsMargins(10, 0, 10, 12)
-        sb_lay.addWidget(app_sub)
+        h_lay.addSpacing(18)
 
-        self._nav_buttons: list[QPushButton] = []
-        nav_items = [
-            ("Data", "data"),
-            ("Ringkasan", "ringkasan"),
-            ("Discovery", "discovery"),
-            ("Kasus", "kasus"),
-            ("Soal BPIC17", "soal"),
-            ("Ekspor", "ekspor"),
+        # Center Flush Connected Disco View Tabs (Map | Statistics | Cases | Dataset | BPIC17)
+        # Note: Stack indices remain: 0=Dataset, 1=Statistics, 2=Map, 3=Cases, 4=BPIC17, 5=Export
+        self._nav_buttons: dict[int, QPushButton] = {}
+        tab_order = [
+            (2, "Map"),
+            (1, "Statistics"),
+            (3, "Cases"),
+            (0, "Dataset"),
+            (4, "BPIC17"),
         ]
-        for idx, (text, icon_key) in enumerate(nav_items):
-            btn = QPushButton(text)
-            btn.setProperty("navItem", "true")
+        tabs_row = QHBoxLayout()
+        tabs_row.setContentsMargins(0, 12, 0, 0)
+        tabs_row.setSpacing(0)
+        for page_idx, label in tab_order:
+            btn = QPushButton(label)
+            btn.setProperty("discoTab", "true")
             btn.setCheckable(True)
-            btn.setIcon(make_nav_icon(icon_key, size=16))
-            btn.setIconSize(QSize(16, 16))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, i=idx: self.switch_page(i))
-            sb_lay.addWidget(btn)
-            self._nav_buttons.append(btn)
+            btn.clicked.connect(lambda _c=False, i=page_idx: self.switch_page(i))
+            tabs_row.addWidget(btn)
+            self._nav_buttons[page_idx] = btn
+        h_lay.addLayout(tabs_row)
 
-        sb_lay.addStretch()
+        h_lay.addStretch()
 
-        self.btn_about = QPushButton("Tentang")
-        self.btn_about.setObjectName("aboutBtn")
-        self.btn_about.setProperty("navItem", "true")
-        self.btn_about.setIcon(make_nav_icon("tentang", size=16))
-        self.btn_about.setIconSize(QSize(16, 16))
+        self.btn_about = QPushButton("")
+        self.btn_about.setProperty("chromeIconBtn", "true")
+        self.btn_about.setIcon(make_mono_icon("tentang", "#525252", 18))
+        self.btn_about.setIconSize(QSize(18, 18))
+        self.btn_about.setToolTip("Tentang & Versi PM4Py")
         self.btn_about.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_about.clicked.connect(self._show_about)
-        sb_lay.addWidget(self.btn_about)
-        shell_lay.addWidget(sidebar)
+        h_lay.addWidget(self.btn_about)
 
-        # ---- Right Content Area + Status Bar ----
-        content_area = QWidget()
-        content_area.setObjectName("contentArea")
-        content_area.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        content_lay = QVBoxLayout(content_area)
-        content_lay.setContentsMargins(0, 0, 0, 0)
-        content_lay.setSpacing(0)
+        brand = QLabel("Disco · PM4Py")
+        brand.setObjectName("discoBrand")
+        h_lay.addWidget(brand)
 
+        outer_lay.addWidget(header)
+
+        # ---- 2. MAIN WORKSPACE STACK ----
         self.stack = QStackedWidget()
         self.stack.setObjectName("pageStack")
         self.page_data = DataPage()
@@ -144,49 +144,92 @@ class MainWindow(QMainWindow):
         self.page_soal = SoalPage()
         self.page_ekspor = EksporPage()
 
-        self.stack.addWidget(self.page_data)       # 0
-        self.stack.addWidget(self.page_overview)   # 1
-        self.stack.addWidget(self.page_discovery)  # 2
-        self.stack.addWidget(self.page_kasus)      # 3
-        self.stack.addWidget(self.page_soal)       # 4
-        self.stack.addWidget(self.page_ekspor)     # 5
-        content_lay.addWidget(self.stack, stretch=1)
+        self.stack.addWidget(self.page_data)       # 0: Dataset (F01 & F08)
+        self.stack.addWidget(self.page_overview)   # 1: Statistics (F02)
+        self.stack.addWidget(self.page_discovery)  # 2: Map / Discovery (F09–F12)
+        self.stack.addWidget(self.page_kasus)      # 3: Cases (F07)
+        self.stack.addWidget(self.page_soal)       # 4: BPIC17 (F03–F06)
+        self.stack.addWidget(self.page_ekspor)     # 5: Export (F07 & F12)
+        outer_lay.addWidget(self.stack, stretch=1)
 
-        status_bar = QWidget()
-        status_bar.setObjectName("statusBar")
-        status_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        status_bar.setFixedHeight(36)
-        st_lay = QHBoxLayout(status_bar)
-        st_lay.setContentsMargins(24, 0, 24, 0)
-        st_lay.setSpacing(12)
+        # ---- 3. FLUXICON DISCO BOTTOM GRAY ACTION BAR ----
+        bottom_bar = QFrame()
+        bottom_bar.setObjectName("discoBottomBar")
+        bottom_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bottom_bar.setFixedHeight(42)
+        bb_lay = QHBoxLayout(bottom_bar)
+        bb_lay.setContentsMargins(14, 0, 14, 0)
+        bb_lay.setSpacing(6)
 
-        self.lbl_file_info = QLabel("Belum ada berkas dimuat")
-        self.lbl_file_info.setProperty("role", "metaMuted")
-        st_lay.addWidget(self.lbl_file_info)
-        st_lay.addStretch()
+        self.btn_foot_open = QPushButton(" Open XES")
+        self.btn_foot_open.setProperty("footerBtn", "true")
+        self.btn_foot_open.setIcon(make_nav_icon("open_folder", 15, dark_bar=True))
+        self.btn_foot_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_foot_open.clicked.connect(self.page_data._open_file_dialog)
+        bb_lay.addWidget(self.btn_foot_open)
+
+        self.btn_foot_map = QPushButton(" Discovery")
+        self.btn_foot_map.setProperty("footerBtn", "true")
+        self.btn_foot_map.setIcon(make_nav_icon("discovery", 15, dark_bar=True))
+        self.btn_foot_map.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_foot_map.clicked.connect(lambda: self.switch_page(2))
+        bb_lay.addWidget(self.btn_foot_map)
+
+        bb_lay.addStretch()
 
         self.lbl_status = QLabel("Siap")
-        self.lbl_status.setProperty("role", "metaMuted")
-        st_lay.addWidget(self.lbl_status)
+        self.lbl_status.setStyleSheet("color: #EAEAEA; font-size: 11.5px; background: transparent;")
+        bb_lay.addWidget(self.lbl_status)
 
         self.progress_bar = QProgressBar()
-        self.progress_bar.setFixedWidth(160)
+        self.progress_bar.setFixedWidth(150)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setVisible(False)
-        st_lay.addWidget(self.progress_bar)
+        bb_lay.addWidget(self.progress_bar)
 
-        self.btn_cancel = QPushButton("Batal")
-        self.btn_cancel.setProperty("link", "true")
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setProperty("footerBtn", "true")
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.setVisible(False)
         self.btn_cancel.clicked.connect(self._cancel_active_task)
-        st_lay.addWidget(self.btn_cancel)
-        content_lay.addWidget(status_bar)
+        bb_lay.addWidget(self.btn_cancel)
 
-        shell_lay.addWidget(content_area, stretch=1)
+        bb_lay.addStretch()
+
+        self.btn_foot_reset = QPushButton(" Reset")
+        self.btn_foot_reset.setProperty("footerBtn", "true")
+        self.btn_foot_reset.setIcon(make_nav_icon("reset", 15, dark_bar=True))
+        self.btn_foot_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_foot_reset.clicked.connect(self._reset_results)
+        bb_lay.addWidget(self.btn_foot_reset)
+
+        self.btn_foot_export = QPushButton(" Export")
+        self.btn_foot_export.setProperty("footerBtn", "true")
+        self.btn_foot_export.setIcon(make_nav_icon("ekspor", 15, dark_bar=True))
+        self.btn_foot_export.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_foot_export.clicked.connect(lambda: self.switch_page(5))
+        bb_lay.addWidget(self.btn_foot_export)
+        outer_lay.addWidget(bottom_bar)
+
+        # ---- 4. THIN SILVER VERSION STRIP (matching "Version 4.2.6" in screenshots!) ----
+        ver_strip = QFrame()
+        ver_strip.setObjectName("discoVersionStrip")
+        ver_strip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        ver_strip.setFixedHeight(22)
+        vs_lay = QHBoxLayout(ver_strip)
+        vs_lay.setContentsMargins(14, 0, 14, 0)
+        self.lbl_file_info = QLabel("Belum ada berkas dimuat")
+        vs_lay.addWidget(self.lbl_file_info)
+        vs_lay.addStretch()
+        ver_lbl = QLabel(
+            f"Version {APP_VERSION}  ·  PM4Py {getattr(pm4py, '__version__', 'unknown')}"
+        )
+        vs_lay.addWidget(ver_lbl)
+        outer_lay.addWidget(ver_strip)
 
         # ---- Wire signals ----
+        self.btn_open.clicked.connect(self.page_data._open_file_dialog)
         self.page_data.file_selected.connect(self._start_load_file)
         self.page_data.remap_requested.connect(self._start_remap_log)
         self.page_overview.open_case_requested.connect(self._open_case_from_overview)
@@ -194,7 +237,7 @@ class MainWindow(QMainWindow):
         self.page_discovery.run_discovery_requested.connect(self._start_discovery)
         self.page_discovery.export_metrics_requested.connect(self._export_discovery_csv)
         self.page_discovery.petri_viewer.export_completed.connect(
-            lambda p: self.lbl_status.setText(f"Gambar Petri net disimpan: {os.path.basename(p)}")
+            lambda p: self.lbl_status.setText(f"Petri net disimpan: {os.path.basename(p)}")
         )
 
         self.page_soal.run_all_requested.connect(self._start_run_all)
@@ -210,17 +253,19 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self, lambda: self.switch_page(2))
         QShortcut(QKeySequence("Ctrl+R"), self, self._shortcut_run_all)
         QShortcut(QKeySequence("Ctrl+E"), self, lambda: self.switch_page(5))
-        for idx in range(len(self._nav_buttons)):
+        for idx in range(6):
             QShortcut(QKeySequence(f"Ctrl+{idx + 1}"), self, lambda i=idx: self.switch_page(i))
 
         self.switch_page(0)
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for i, btn in enumerate(self._nav_buttons):
-            btn.setChecked(i == index)
+        for page_idx, btn in self._nav_buttons.items():
+            btn.setChecked(page_idx == index)
 
     def _set_busy(self, busy: bool, message: str = "Siap", indeterminate: bool = False) -> None:
+        self.btn_open.setEnabled(not busy)
+        self.btn_foot_open.setEnabled(not busy)
         self.page_data.set_busy(busy)
         self.page_discovery.set_busy(busy)
         self.page_soal.set_busy(busy)
@@ -258,23 +303,23 @@ class MainWindow(QMainWindow):
         )
 
     def _clear_all_pages_on_failure(self) -> None:
-        """Ensure prior log/results are never displayed as new when an import fails."""
         self.engine.clear_log()
         self.page_overview.clear_log()
         self.page_discovery.clear_log()
         self.page_kasus.clear_log()
         self.page_soal.clear_log()
         self._sync_export_state()
+        self.lbl_dataset_pill.setText("No dataset loaded")
         self.lbl_file_info.setText("Belum ada berkas dimuat")
 
     # ---- Loading & Remapping XES (F01 & F08) ----
     def _load_and_prepare(self, file_path: str, progress_cb=None, cancel_check=None):
         log = load_xes_file(file_path, progress_cb=progress_cb, cancel_check=cancel_check)
         if progress_cb:
-            progress_cb(94, "Menghitung statistik ringkasan event log…")
+            progress_cb(94, "Menghitung statistik event log…")
         overview = compute_overview(log)
         if progress_cb:
-            progress_cb(100, "Event log siap digunakan.")
+            progress_cb(100, "Event log siap.")
         return (log, overview)
 
     def _start_load_file(self, file_path: str) -> None:
@@ -327,12 +372,13 @@ class MainWindow(QMainWindow):
         self.page_soal.set_log(log)
         self._sync_export_state()
 
+        self.lbl_dataset_pill.setText(log.file_name)
         self.lbl_file_info.setText(
-            f"{log.file_name}  ·  {format_int_id(log.total_cases)} case  ·  "
-            f"{format_int_id(log.total_events)} event  ·  "
-            f"{format_int_id(log.total_activities)} aktivitas"
+            f"{log.file_name}  ·  {format_int_id(log.total_cases)} cases  ·  "
+            f"{format_int_id(log.total_events)} events  ·  "
+            f"{format_int_id(log.total_activities)} activities"
         )
-        self._set_busy(False, f"Berkas dimuat dalam {log.load_seconds:.2f} detik")
+        self._set_busy(False, f"Loaded in {log.load_seconds:.2f}s")
 
     def _on_load_error(self, message: str, detail: str) -> None:
         self._clear_all_pages_on_failure()
@@ -357,11 +403,10 @@ class MainWindow(QMainWindow):
     ) -> None:
         if self.engine.log is None or self._active_worker is not None:
             return
-        # Clear currently displayed model right away so stale model never lingers if error/cancel occurs
         self.page_discovery.clear_active_result()
         self.btn_cancel.setEnabled(True)
         algo_name = "Alpha Miner" if algo_key == "alpha" else "Inductive Miner"
-        self._set_busy(True, f"Menjalankan {algo_name}…", indeterminate=False)
+        self._set_busy(True, f"Running {algo_name}…", indeterminate=False)
 
         worker = FunctionWorker(
             self.engine.run_discovery,
@@ -385,7 +430,7 @@ class MainWindow(QMainWindow):
         total_t = res.discovery_seconds + res.evaluation_seconds
         self._set_busy(
             False,
-            f"{res.algorithm_label} selesai · discovery {res.discovery_seconds:.3f} dtk · total {total_t:.2f} dtk",
+            f"{res.algorithm_label} selesai · discovery {res.discovery_seconds:.3f}s · total {total_t:.2f}s",
         )
 
     def _on_discovery_error(self, message: str, detail: str) -> None:
@@ -429,7 +474,7 @@ class MainWindow(QMainWindow):
         self.page_kasus.update_results(results)
         self._sync_export_state()
         total_sec = sum(r.elapsed_seconds for r in results.values())
-        self._set_busy(False, f"Seluruh 8 soal selesai · {total_sec:.2f} detik")
+        self._set_busy(False, f"Seluruh 8 soal selesai · {total_sec:.2f}s")
 
     def _start_run_single(self, code: str, params: dict) -> None:
         if self.engine.log is None or self._active_worker is not None:
@@ -448,7 +493,7 @@ class MainWindow(QMainWindow):
         self.page_soal.update_single_result(res)
         self.page_kasus.update_results(self.engine.results)
         self._sync_export_state()
-        self._set_busy(False, f"{res.code} selesai · {res.elapsed_seconds:.2f} detik")
+        self._set_busy(False, f"{res.code} selesai · {res.elapsed_seconds:.2f}s")
 
     def _on_analysis_error(self, message: str, _detail: str) -> None:
         self._set_busy(False, "Analisis gagal")

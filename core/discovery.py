@@ -462,6 +462,7 @@ def run_discovery_and_evaluation(
     evaluate_metrics: bool = True,
     progress_cb: ProgressCallback | None = None,
     cancel_check: CancelCheck | None = None,
+    filter_case_ids: set[str] | None = None,
 ) -> DiscoveryModelResult:
     """Run Process Discovery (F09) + Soundness (F11) + 4 Quality Metrics (F12) on consistent log."""
     if log is None or log.df.empty:
@@ -470,7 +471,28 @@ def run_discovery_and_evaluation(
     if cancel_check and cancel_check():
         raise LoadCancelledError("Proses discovery dibatalkan oleh pengguna.")
 
-    eval_df, subset_label, is_subset = log.get_case_subset_df(subset_max_cases)
+    if filter_case_ids is None:
+        eval_df, subset_label, is_subset = log.get_case_subset_df(subset_max_cases)
+    else:
+        selected_ids = {str(case_id) for case_id in filter_case_ids}
+        ordered_ids = [
+            str(case_id)
+            for case_id in log.case_durations_df["case_id"].tolist()
+            if str(case_id) in selected_ids
+        ]
+        if subset_max_cases is not None and subset_max_cases > 0:
+            ordered_ids = ordered_ids[: int(subset_max_cases)]
+        selected_ids = set(ordered_ids)
+        eval_df = log.df.loc[
+            log.df["case:concept:name"].astype(str).isin(selected_ids)
+        ].copy()
+        is_subset = True
+        subset_label = (
+            f"Filter Case: {format_int_id(len(selected_ids))} dari {format_int_id(log.total_cases)} case"
+            " (kondisi sama untuk kedua algoritma)"
+        )
+        if subset_max_cases is not None and subset_max_cases > 0:
+            subset_label += f" · batas {format_int_id(subset_max_cases)} case"
     if eval_df.empty:
         raise ValueError("Data event log yang dievaluasi kosong.")
 
@@ -530,6 +552,10 @@ def run_discovery_and_evaluation(
     vis_trans = sum(1 for t in net.transitions if getattr(t, "label", None) is not None)
     sil_trans = len(net.transitions) - vis_trans
     mapping = log.validation.mapping
+    act_freqs = {
+        str(k): int(v)
+        for k, v in eval_df["concept:name"].value_counts(sort=False).to_dict().items()
+    }
 
     result = DiscoveryModelResult(
         algorithm_key=algo,
@@ -563,6 +589,7 @@ def run_discovery_and_evaluation(
         initial_marking_str=format_marking(im),
         final_marking_str=format_marking(fm),
         created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        activity_frequencies=act_freqs,
     )
 
     if evaluate_metrics:

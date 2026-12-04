@@ -1,4 +1,4 @@
-"""F01 & F08: Data page — general-purpose XES import, attribute mapping, summary, and error handling."""
+"""F01 & F08: Fluxicon Disco 2-Column Dataset & Attribute Mapping Studio Page."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -18,7 +16,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QScrollArea,
+    QSplitter,
     QTableView,
     QTextEdit,
     QVBoxLayout,
@@ -38,51 +36,11 @@ def _format_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-class AttributesDialog(QDialog):
-    """Modal table displaying all attributes present in the imported XES log."""
-
-    def __init__(self, log: EventLogData, parent=None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(f"Daftar Atribut — {log.file_name}")
-        self.resize(640, 450)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-
-        intro = QLabel(
-            f"Ditemukan {format_int_id(len(log.validation.all_attributes))} atribut "
-            f"dari {format_int_id(log.total_events)} event."
-        )
-        intro.setProperty("role", "muted")
-        layout.addWidget(intro)
-
-        df = pd.DataFrame(
-            log.validation.all_attributes,
-            columns=["Nama Atribut", "Tipe Data", "Event Terisi"],
-        )
-        card = QFrame()
-        card.setProperty("tableCard", "true")
-        card_lay = QVBoxLayout(card)
-        card_lay.setContentsMargins(6, 6, 6, 6)
-
-        table = QTableView()
-        model = DataFrameTableModel(df, parent=table)
-        table.setModel(model)
-        configure_fast_table(table, model, row_height=34)
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        card_lay.addWidget(table)
-        layout.addWidget(card, stretch=1)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-
 class DataPage(QWidget):
-    """Halaman Data (F01 & F08): pilih/drop berkas XES, ringkasan log, pemetaan atribut, dan pesan error."""
+    """Fluxicon Disco 'Dataset' View: Full-width Import Bar + 2-Column Metadata/Mapping & Live XES Schema Table."""
 
     file_selected = Signal(str)
-    remap_requested = Signal(object)  # AttributeMapping
+    remap_requested = Signal(object)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -90,74 +48,45 @@ class DataPage(QWidget):
         self._log: EventLogData | None = None
         self._error_detail_text = ""
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 14)
+        root.setSpacing(12)
 
-        scroll = QScrollArea()
-        scroll.setObjectName("dataScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        outer.addWidget(scroll)
-
-        body = QWidget()
-        body.setObjectName("dataBody")
-        body.setProperty("surface", "true")
-        body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        scroll.setWidget(body)
-        root = QVBoxLayout(body)
-        root.setContentsMargins(32, 28, 32, 28)
-        root.setSpacing(16)
-        root.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        col = QWidget()
-        col.setMaximumWidth(940)
-        col_layout = QVBoxLayout(col)
-        col_layout.setContentsMargins(0, 0, 0, 0)
-        col_layout.setSpacing(16)
-        root.addWidget(col)
-
-        # Page header
-        hdr_box = QVBoxLayout()
-        hdr_box.setSpacing(4)
-        title = QLabel("Impor & Status Event Log (XES)")
-        title.setProperty("role", "pageTitle")
-        hdr_box.addWidget(title)
-
-        subtitle = QLabel(
-            "Pilih atau seret berkas event log standar .xes / .xes.gz (Sepsis Cases, BPIC17, atau event log XES lainnya)."
-        )
-        subtitle.setProperty("role", "pageDesc")
-        subtitle.setWordWrap(True)
-        hdr_box.addWidget(subtitle)
-        col_layout.addLayout(hdr_box)
-
-        # Drag-and-drop card zone
+        # ---- Top Import & Quick Dataset Bar ----
         self.drop_zone = QFrame()
         self.drop_zone.setObjectName("dropZone")
         self.drop_zone.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         dz_lay = QHBoxLayout(self.drop_zone)
-        dz_lay.setContentsMargins(16, 16, 16, 16)
-        dz_lay.setSpacing(12)
+        dz_lay.setContentsMargins(16, 12, 16, 12)
+        dz_lay.setSpacing(10)
 
-        self.btn_choose = QPushButton("Pilih berkas XES…")
-        self.btn_choose.setProperty("primary", "true")
+        self.btn_choose = QPushButton("Pilih Berkas XES (.xes / .xes.gz)…")
+        self.btn_choose.setProperty("discoAccent", "true")
         self.btn_choose.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_choose.clicked.connect(self._open_file_dialog)
         dz_lay.addWidget(self.btn_choose)
 
-        self.btn_synthetic = QPushButton("Muat log sintetis uji")
-        self.btn_synthetic.setToolTip("Membuka tests/synthetic_edge_cases.xes untuk verifikasi cepat")
+        self.btn_sepsis = QPushButton("Muat Sepsis Cases (Tahap 2)")
+        self.btn_sepsis.setProperty("primary", "true")
+        self.btn_sepsis.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sepsis.clicked.connect(self._load_sepsis_shortcut)
+        dz_lay.addWidget(self.btn_sepsis)
+
+        self.btn_synthetic = QPushButton("Muat Log Sintetis Uji")
         self.btn_synthetic.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_synthetic.clicked.connect(self._load_synthetic)
         dz_lay.addWidget(self.btn_synthetic)
 
-        dz_hint = QLabel("atau seret berkas .xes / .xes.gz ke area ini")
+        dz_hint = QLabel("atau tarik & lepas (drag-and-drop) berkas XES ke jendela ini")
         dz_hint.setProperty("role", "muted")
         dz_lay.addWidget(dz_hint)
         dz_lay.addStretch()
-        col_layout.addWidget(self.drop_zone)
+        root.addWidget(self.drop_zone)
 
-        # Error container (hidden unless error occurs)
+        # Hide Sepsis quick button only if neither .xes nor .xes.gz exists in project root
+        self.btn_sepsis.setVisible(self._find_sepsis_path() is not None)
+
+        # ---- Error Box ----
         self.error_box = QWidget()
         err_lay = QVBoxLayout(self.error_box)
         err_lay.setContentsMargins(0, 0, 0, 0)
@@ -175,45 +104,67 @@ class DataPage(QWidget):
 
         self.txt_error_detail = QTextEdit()
         self.txt_error_detail.setReadOnly(True)
-        self.txt_error_detail.setMaximumHeight(140)
+        self.txt_error_detail.setMaximumHeight(130)
         self.txt_error_detail.setVisible(False)
         err_lay.addWidget(self.txt_error_detail)
         self.error_box.setVisible(False)
-        col_layout.addWidget(self.error_box)
+        root.addWidget(self.error_box)
 
-        # Info cards (hidden until a valid file is loaded)
-        self.info_container = QWidget()
-        info_lay = QVBoxLayout(self.info_container)
-        info_lay.setContentsMargins(0, 0, 0, 0)
-        info_lay.setSpacing(16)
+        # ---- Empty Welcome Card when no log loaded ----
+        self.empty_card = QFrame()
+        self.empty_card.setProperty("emptyCard", "true")
+        self.empty_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        ec_lay = QVBoxLayout(self.empty_card)
+        ec_lay.setContentsMargins(28, 26, 28, 26)
+        ec_lay.setSpacing(8)
+        ec_title = QLabel("Selamat Datang di PM4Py Process Mining Studio")
+        ec_title.setProperty("role", "pageTitle")
+        ec_desc = QLabel(
+            "Pilih berkas event log standar XES (.xes atau .xes.gz) menggunakan tombol di atas. "
+            "Aplikasi akan memetakan Case ID, Activity, dan Timestamp secara otomatis, lalu membuka "
+            "fitur Process Discovery (Map), Statistics, Cases, dan Latihan BPIC17."
+        )
+        ec_desc.setProperty("role", "pageDesc")
+        ec_desc.setWordWrap(True)
+        ec_lay.addWidget(ec_title)
+        ec_lay.addWidget(ec_desc)
+        root.addWidget(self.empty_card)
 
-        # Card 1: File & Event Log Summary (F08)
+        # ---- 2-Column Studio Inspector (Left: Metadata & Column Mapping | Right: Full XES Attribute Table) ----
+        self.info_splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        left_col = QWidget()
+        lc_lay = QVBoxLayout(left_col)
+        lc_lay.setContentsMargins(0, 0, 6, 0)
+        lc_lay.setSpacing(12)
+
+        # Card 1: File & Log Summary
         meta_card = QFrame()
         meta_card.setProperty("card", "true")
         meta_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         mc_lay = QVBoxLayout(meta_card)
-        mc_lay.setContentsMargins(16, 16, 16, 16)
-        mc_lay.setSpacing(10)
+        mc_lay.setContentsMargins(16, 14, 16, 14)
+        mc_lay.setSpacing(8)
 
         mc_hdr = QLabel("Ringkasan Berkas & Event Log")
         mc_hdr.setProperty("role", "sectionTitle")
         mc_lay.addWidget(mc_hdr)
 
         meta_grid = QGridLayout()
-        meta_grid.setHorizontalSpacing(24)
-        meta_grid.setVerticalSpacing(7)
-        meta_grid.setColumnMinimumWidth(0, 150)
+        meta_grid.setHorizontalSpacing(18)
+        meta_grid.setVerticalSpacing(6)
+        meta_grid.setColumnMinimumWidth(0, 135)
 
         self._meta_labels: dict[str, QLabel] = {}
         for row_idx, (key, caption) in enumerate(
             [
-                ("file", "Berkas"),
-                ("path", "Lokasi"),
-                ("load_time", "Waktu baca"),
-                ("cases", "Jumlah case"),
-                ("events", "Jumlah event"),
-                ("activities", "Jumlah aktivitas"),
-                ("variants", "Jumlah varian trace"),
+                ("file", "Berkas Aktif"),
+                ("path", "Lokasi Path"),
+                ("load_time", "Waktu Impor"),
+                ("cases", "Jumlah Case"),
+                ("events", "Jumlah Event"),
+                ("activities", "Jumlah Aktivitas"),
+                ("variants", "Jumlah Varian"),
             ]
         ):
             k_lbl = QLabel(caption)
@@ -224,21 +175,22 @@ class DataPage(QWidget):
             meta_grid.addWidget(k_lbl, row_idx, 0, Qt.AlignmentFlag.AlignTop)
             meta_grid.addWidget(v_lbl, row_idx, 1)
             self._meta_labels[key] = v_lbl
+        meta_grid.setColumnStretch(1, 1)
         mc_lay.addLayout(meta_grid)
-        info_lay.addWidget(meta_card)
+        lc_lay.addWidget(meta_card)
 
-        # Card 2: Attribute Mapping & Validation (F08)
+        # Card 2: Attribute Mapping & Validation
         val_card = QFrame()
         val_card.setProperty("card", "true")
         val_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         vc_lay = QVBoxLayout(val_card)
-        vc_lay.setContentsMargins(16, 16, 16, 16)
-        vc_lay.setSpacing(12)
+        vc_lay.setContentsMargins(16, 14, 16, 14)
+        vc_lay.setSpacing(10)
 
         req_hdr_row = QHBoxLayout()
-        req_hdr = QLabel("Pemetaan Atribut Utama (Wajib)")
+        req_hdr = QLabel("Pemetaan Atribut Utama (F08)")
         req_hdr.setProperty("role", "sectionTitle")
-        self.btn_toggle_map = QPushButton("Ubah pemetaan kolom")
+        self.btn_toggle_map = QPushButton("Ubah Pemetaan Kolom")
         self.btn_toggle_map.setProperty("link", "true")
         self.btn_toggle_map.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_map.clicked.connect(self._toggle_remap_panel)
@@ -247,63 +199,54 @@ class DataPage(QWidget):
         req_hdr_row.addWidget(self.btn_toggle_map)
         vc_lay.addLayout(req_hdr_row)
 
-        # Collapsible column remapping panel for general-purpose XES flexibility
         self.remap_panel = QFrame()
         self.remap_panel.setObjectName("paramPanel")
         self.remap_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         rp_lay = QGridLayout(self.remap_panel)
-        rp_lay.setContentsMargins(12, 10, 12, 10)
-        rp_lay.setHorizontalSpacing(12)
-        rp_lay.setVerticalSpacing(8)
+        rp_lay.setContentsMargins(10, 8, 10, 8)
+        rp_lay.setHorizontalSpacing(10)
+        rp_lay.setVerticalSpacing(6)
 
         self.cmb_map_case = QComboBox()
         self.cmb_map_act = QComboBox()
         self.cmb_map_ts = QComboBox()
-        rp_lay.addWidget(QLabel("Kolom Case ID:"), 0, 0)
+        rp_lay.addWidget(QLabel("Case ID:"), 0, 0)
         rp_lay.addWidget(self.cmb_map_case, 0, 1)
-        rp_lay.addWidget(QLabel("Kolom Activity:"), 0, 2)
-        rp_lay.addWidget(self.cmb_map_act, 0, 3)
-        rp_lay.addWidget(QLabel("Kolom Timestamp:"), 1, 0)
-        rp_lay.addWidget(self.cmb_map_ts, 1, 1)
+        rp_lay.addWidget(QLabel("Activity:"), 1, 0)
+        rp_lay.addWidget(self.cmb_map_act, 1, 1)
+        rp_lay.addWidget(QLabel("Timestamp:"), 2, 0)
+        rp_lay.addWidget(self.cmb_map_ts, 2, 1)
 
         btn_apply_map = QPushButton("Terapkan Pemetaan")
         btn_apply_map.setProperty("primary", "true")
         btn_apply_map.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_apply_map.clicked.connect(self._apply_remap)
-        rp_lay.addWidget(btn_apply_map, 1, 3, alignment=Qt.AlignmentFlag.AlignRight)
+        rp_lay.addWidget(btn_apply_map, 3, 1, alignment=Qt.AlignmentFlag.AlignRight)
         self.remap_panel.setVisible(False)
         vc_lay.addWidget(self.remap_panel)
 
-        req_list_lay = QVBoxLayout()
-        req_list_lay.setSpacing(6)
         self._req_attr_labels: list[QLabel] = []
         for _ in range(3):
             rl = QLabel()
             rl.setTextFormat(Qt.TextFormat.RichText)
-            rl.setMinimumHeight(20)
-            req_list_lay.addWidget(rl)
+            vc_lay.addWidget(rl)
             self._req_attr_labels.append(rl)
-        vc_lay.addLayout(req_list_lay)
 
         div_mid = QFrame()
         div_mid.setProperty("divider", "h")
         vc_lay.addWidget(div_mid)
 
-        opt_hdr = QLabel("Atribut Konteks & Organisasi (Opsional)")
+        opt_hdr = QLabel("Atribut Konteks & Organisasi")
         opt_hdr.setProperty("role", "sectionTitle")
         vc_lay.addWidget(opt_hdr)
 
-        opt_list_lay = QVBoxLayout()
-        opt_list_lay.setSpacing(6)
         self._opt_attr_labels: list[QLabel] = []
         for _ in range(3):
             ol = QLabel()
             ol.setWordWrap(True)
             ol.setTextFormat(Qt.TextFormat.RichText)
-            ol.setMinimumHeight(20)
-            opt_list_lay.addWidget(ol)
+            vc_lay.addWidget(ol)
             self._opt_attr_labels.append(ol)
-        vc_lay.addLayout(opt_list_lay)
 
         self.lbl_warnings = QLabel()
         self.lbl_warnings.setProperty("role", "warning")
@@ -312,32 +255,64 @@ class DataPage(QWidget):
         vc_lay.addWidget(self.lbl_warnings)
 
         self.lbl_ordering = QLabel()
-        self.lbl_ordering.setProperty("role", "muted")
+        self.lbl_ordering.setProperty("role", "metaMuted")
         self.lbl_ordering.setWordWrap(True)
         vc_lay.addWidget(self.lbl_ordering)
+        vc_lay.addStretch()
 
-        attr_btn_row = QHBoxLayout()
-        self.btn_all_attrs = QPushButton("Lihat semua atribut")
-        self.btn_all_attrs.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_all_attrs.clicked.connect(self._show_all_attributes)
-        attr_btn_row.addWidget(self.btn_all_attrs)
-        attr_btn_row.addStretch()
-        vc_lay.addLayout(attr_btn_row)
-        info_lay.addWidget(val_card)
+        lc_lay.addWidget(val_card, stretch=1)
+        self.info_splitter.addWidget(left_col)
 
-        self.info_container.setVisible(False)
-        col_layout.addWidget(self.info_container)
-        col_layout.addStretch()
+        # Right Column: Live XES Schema & Fill-Rate Table (zero wasted space!)
+        right_card = QFrame()
+        right_card.setProperty("tableCard", "true")
+        right_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        rc_lay = QVBoxLayout(right_card)
+        rc_lay.setContentsMargins(0, 0, 0, 0)
+        rc_lay.setSpacing(0)
+
+        rc_hdr = QFrame()
+        rc_hdr.setObjectName("inspectorSectionHdr")
+        rc_hdr.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        rch_lay = QHBoxLayout(rc_hdr)
+        rch_lay.setContentsMargins(12, 7, 12, 7)
+        self.lbl_schema_hdr = QLabel("SKEMA ATRIBUT XES")
+        self.lbl_schema_hdr.setProperty("role", "inspectorHeading")
+        rch_lay.addWidget(self.lbl_schema_hdr)
+        rc_lay.addWidget(rc_hdr)
+
+        self._attr_model = DataFrameTableModel(parent=self)
+        self.attr_table = QTableView()
+        self.attr_table.setModel(self._attr_model)
+        self.attr_table.setSortingEnabled(True)
+        self.attr_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        rc_lay.addWidget(self.attr_table, stretch=1)
+
+        self.info_splitter.addWidget(right_card)
+        self.info_splitter.setSizes([500, 560])
+        self.info_splitter.setVisible(False)
+        root.addWidget(self.info_splitter, stretch=1)
+        root.addStretch()
+
+    def _find_sepsis_path(self) -> str | None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for fname in ("Sepsis Cases - Event Log.xes", "Sepsis Cases - Event Log.xes.gz"):
+            p = os.path.join(base_dir, fname)
+            if os.path.isfile(p):
+                return p
+        return None
 
     def set_busy(self, busy: bool) -> None:
         self.btn_choose.setEnabled(not busy)
+        self.btn_sepsis.setEnabled(not busy)
         self.btn_synthetic.setEnabled(not busy)
         self.btn_toggle_map.setEnabled(not busy)
 
     def clear_log(self) -> None:
         self._log = None
         self.remap_panel.setVisible(False)
-        self.info_container.setVisible(False)
+        self.info_splitter.setVisible(False)
+        self.empty_card.setVisible(True)
 
     def show_error(self, message: str, detail: str = "") -> None:
         self.clear_log()
@@ -391,6 +366,7 @@ class DataPage(QWidget):
     def set_log(self, log: EventLogData) -> None:
         self._log = log
         self.clear_error()
+        self.empty_card.setVisible(False)
         self.remap_panel.setVisible(False)
 
         self._meta_labels["file"].setText(
@@ -406,9 +382,9 @@ class DataPage(QWidget):
 
         v = log.validation
         m = v.mapping
-        ok_mark = f"<span style='color:{COLORS['success']};font-weight:600'>✓</span>"
-        no_mark = f"<span style='color:{COLORS['danger']};font-weight:600'>✕</span>"
-        info_mark = f"<span style='color:{COLORS['text_muted']};font-weight:600'>•</span>"
+        ok_mark = f"<span style='color:{COLORS['success']};font-weight:700'>✓</span>"
+        no_mark = f"<span style='color:{COLORS['danger']};font-weight:700'>✕</span>"
+        info_mark = f"<span style='color:{COLORS['text_muted']};font-weight:700'>•</span>"
         mono = f"font-family:'{MONO_FONT_FAMILY}',Consolas,monospace;font-size:12px;"
         sec = f"color:{COLORS['text_secondary']};font-size:12px;"
 
@@ -436,13 +412,13 @@ class DataPage(QWidget):
         else:
             lc_line = (
                 f"{info_mark}&nbsp; <span style='{mono}'>lifecycle:transition</span> "
-                f"<span style='{sec}'>— tidak tersedia pada berkas ini</span>"
+                f"<span style='{sec}'>— tidak tersedia</span>"
             )
 
         if v.has_resource:
             res_extra = f"{format_int_id(v.resource_count)} resource unik"
             if v.missing_resource_events > 0:
-                res_extra += f" ({format_int_id(v.missing_resource_events)} event kosong)"
+                res_extra += f" ({format_int_id(v.missing_resource_events)} kosong)"
             res_line = (
                 f"{ok_mark}&nbsp; <span style='{mono}'>org:resource</span> "
                 f"<span style='{sec}'>— {res_extra}</span>"
@@ -475,10 +451,29 @@ class DataPage(QWidget):
             self.lbl_warnings.setVisible(False)
 
         self.lbl_ordering.setText(log.ordering_policy)
-        self.btn_all_attrs.setText(
-            f"Lihat semua atribut ({format_int_id(len(v.all_attributes))})"
-        )
-        self.info_container.setVisible(True)
+
+        # Populate live XES attribute schema table on right column
+        attr_rows = []
+        tot_ev = max(1, log.total_events)
+        for col_name, dt_str, non_null in v.all_attributes:
+            fill_pct = round(non_null / tot_ev * 100.0, 1)
+            attr_rows.append(
+                {
+                    "Atribut XES": col_name,
+                    "Tipe": dt_str,
+                    "Event Terisi": int(non_null),
+                    "% Terisi": fill_pct,
+                }
+            )
+        attr_df = pd.DataFrame(attr_rows)
+        self.lbl_schema_hdr.setText(f"SKEMA ATRIBUT XES ({len(attr_rows)} KOLOM)")
+        self.attr_table.setSortingEnabled(False)
+        self._attr_model.set_dataframe(attr_df, float_decimals=1)
+        configure_fast_table(self.attr_table, self._attr_model, row_height=31)
+        self.attr_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.attr_table.setSortingEnabled(True)
+
+        self.info_splitter.setVisible(True)
 
     def _open_file_dialog(self) -> None:
         start_dir = os.path.dirname(self._log.file_path) if self._log else os.getcwd()
@@ -491,6 +486,11 @@ class DataPage(QWidget):
         if path:
             self.file_selected.emit(path)
 
+    def _load_sepsis_shortcut(self) -> None:
+        p = self._find_sepsis_path()
+        if p:
+            self.file_selected.emit(p)
+
     def _load_synthetic(self) -> None:
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         synth_path = os.path.join(base_dir, "tests", "synthetic_edge_cases.xes")
@@ -499,12 +499,6 @@ class DataPage(QWidget):
 
             write_synthetic_xes(synth_path)
         self.file_selected.emit(synth_path)
-
-    def _show_all_attributes(self) -> None:
-        if self._log is None:
-            return
-        dlg = AttributesDialog(self._log, parent=self)
-        dlg.exec()
 
     def _set_drop_active(self, active: bool) -> None:
         self.drop_zone.setProperty("dragActive", "true" if active else "false")

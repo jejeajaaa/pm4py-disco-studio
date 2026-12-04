@@ -1,4 +1,4 @@
-"""F09-F12: Process Discovery (Alpha & Inductive Miner), Petri Net Visualization, Soundness & Quality Metrics."""
+"""F09-F12: Fluxicon Disco-styled Process Map & Inspector Dock (Left Full Canvas + Right Control/Quality Panel)."""
 
 from __future__ import annotations
 
@@ -13,11 +13,12 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
+    QSlider,
     QSpinBox,
-    QSplitter,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -27,13 +28,25 @@ from core.discovery import ALGO_ALPHA, ALGO_INDUCTIVE, DEFAULT_SOUNDNESS_TIMEOUT
 from core.models import DiscoveryModelResult, EventLogData, MetricValue, format_float_id, format_int_id
 from core.petri_vis import build_petri_layout
 from gui.petri_viewer import PetriNetViewer
-from gui.style import COLORS, MONO_FONT_FAMILY, apply_card_shadow, wrap_empty_state
+from gui.style import COLORS, MONO_FONT_FAMILY, wrap_empty_state
+
+
+def _make_inspector_header(title_text: str) -> QFrame:
+    hdr = QFrame()
+    hdr.setObjectName("inspectorSectionHdr")
+    hdr.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    lay = QHBoxLayout(hdr)
+    lay.setContentsMargins(14, 6, 14, 6)
+    lbl = QLabel(title_text.upper())
+    lbl.setProperty("role", "inspectorHeading")
+    lay.addWidget(lbl)
+    return hdr
 
 
 class DiscoveryPage(QWidget):
-    """Halaman Discovery & Evaluasi Model (F09–F12): Alpha Miner, Inductive Miner, Petri Net, Soundness, 4 Metrik."""
+    """Fluxicon Disco 'Map' View: Left full-bleed Petri net canvas + Right 390px Discovery & Metrics Inspector."""
 
-    run_discovery_requested = Signal(str, float, object, float)  # algo_key, noise_threshold, subset_max_cases, snd_timeout
+    run_discovery_requested = Signal(str, float, object, float)
     export_metrics_requested = Signal(str)
 
     def __init__(self, parent=None) -> None:
@@ -44,62 +57,138 @@ class DiscoveryPage(QWidget):
         self._error_detail_text: str = ""
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 22, 28, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        self.empty_label = QLabel("Belum ada event log. Buka berkas XES (.xes / .xes.gz) di halaman Data terlebih dahulu.")
+        self.empty_label = QLabel(
+            "Belum ada berkas event log aktif.\n"
+            "Klik tombol 'Open XES' di pojok kiri atas atau buka tab Dataset untuk memuat berkas .xes / .xes.gz."
+        )
         self.empty_label.setProperty("role", "muted")
         self._empty_wrap = wrap_empty_state(self.empty_label)
         root.addWidget(self._empty_wrap)
 
+        # ---- Main Full-Bleed Studio Split: Left Map Canvas | Right Disco Inspector Dock ----
         self.content = QWidget()
-        lay = QVBoxLayout(self.content)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
+        split_lay = QHBoxLayout(self.content)
+        split_lay.setContentsMargins(0, 0, 0, 0)
+        split_lay.setSpacing(0)
         root.addWidget(self.content)
 
-        # ---- Header row ----
-        hdr_row = QHBoxLayout()
-        hdr_row.setSpacing(10)
-        hdr_left = QVBoxLayout()
-        hdr_left.setSpacing(2)
-        title = QLabel("Process Discovery & Evaluasi Kualitas Model")
-        title.setProperty("role", "pageTitle")
-        desc = QLabel(
-            "Jalankan Alpha Miner atau Inductive Miner pada event log aktif, periksa Petri net & marking, "
-            "serta ukur Soundness dan 4 dimensi kualitas model menggunakan PM4Py."
+        # ================= LEFT AREA: MAP CANVAS =================
+        left_area = QWidget()
+        left_lay = QVBoxLayout(left_area)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        left_lay.setSpacing(0)
+
+        # Error banner (hidden unless discovery fails)
+        self.error_box = QFrame()
+        self.error_box.setStyleSheet(
+            f"QFrame {{ background: #FFF5F6; border-bottom: 1px solid {COLORS['danger']}; }}"
         )
-        desc.setProperty("role", "pageDesc")
-        desc.setWordWrap(True)
-        hdr_left.addWidget(title)
-        hdr_left.addWidget(desc)
-        hdr_row.addLayout(hdr_left, stretch=1)
+        err_lay = QVBoxLayout(self.error_box)
+        err_lay.setContentsMargins(16, 10, 16, 10)
+        err_lay.setSpacing(6)
+        self.lbl_error = QLabel("")
+        self.lbl_error.setProperty("role", "error")
+        self.lbl_error.setWordWrap(True)
+        err_lay.addWidget(self.lbl_error)
 
-        self.lbl_mode_badge = QLabel("")
-        self.lbl_mode_badge.setVisible(False)
-        hdr_row.addWidget(self.lbl_mode_badge, alignment=Qt.AlignmentFlag.AlignTop)
+        self.btn_err_detail = QPushButton("Lihat detail teknis")
+        self.btn_err_detail.setProperty("link", "true")
+        self.btn_err_detail.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_err_detail.clicked.connect(self._toggle_err_detail)
+        err_lay.addWidget(self.btn_err_detail, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        self.btn_export_csv = QPushButton("Ekspor Metrik CSV")
-        self.btn_export_csv.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_csv.setEnabled(False)
-        self.btn_export_csv.clicked.connect(self._prompt_export_csv)
-        hdr_row.addWidget(self.btn_export_csv, alignment=Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(hdr_row)
+        self.txt_err_detail = QTextEdit()
+        self.txt_err_detail.setReadOnly(True)
+        self.txt_err_detail.setMaximumHeight(110)
+        self.txt_err_detail.setVisible(False)
+        err_lay.addWidget(self.txt_err_detail)
+        self.error_box.setVisible(False)
+        left_lay.addWidget(self.error_box)
 
-        # ---- Control Bar Card (2 clean rows so no button or input ever clips on laptop screens) ----
-        ctrl_card = QFrame()
-        ctrl_card.setProperty("card", "true")
-        ctrl_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        cc_outer = QVBoxLayout(ctrl_card)
-        cc_outer.setContentsMargins(14, 10, 14, 10)
-        cc_outer.setSpacing(8)
+        self.left_stack = QStackedWidget()
 
-        row_top = QHBoxLayout()
-        row_top.setSpacing(12)
+        # Page 0: Ready-to-discover studio launcher card on dot-tinted backdrop
+        idle_canvas = QFrame()
+        idle_canvas.setStyleSheet("QFrame { background-color: #EDF0F6; }")
+        ic_lay = QVBoxLayout(idle_canvas)
+        ic_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        lbl_algo = QLabel("Algoritma")
-        lbl_algo.setProperty("role", "muted")
-        row_top.addWidget(lbl_algo)
+        launch_card = QFrame()
+        launch_card.setProperty("emptyCard", "true")
+        launch_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        launch_card.setFixedWidth(490)
+        lc_lay = QVBoxLayout(launch_card)
+        lc_lay.setContentsMargins(28, 24, 28, 24)
+        lc_lay.setSpacing(12)
+
+        lc_title = QLabel("Siap Menjalankan Process Discovery")
+        lc_title.setProperty("role", "pageTitle")
+        lc_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_idle_log = QLabel("")
+        self.lbl_idle_log.setProperty("role", "muted")
+        self.lbl_idle_log.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_idle_log.setWordWrap(True)
+
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(10)
+        self.btn_quick_alpha = QPushButton("▶ Alpha Miner (Default)")
+        self.btn_quick_alpha.setProperty("primary", "true")
+        self.btn_quick_alpha.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quick_alpha.clicked.connect(self._quick_run_alpha)
+
+        self.btn_quick_ind = QPushButton("▶ Inductive Miner (0.0)")
+        self.btn_quick_ind.setProperty("discoAccent", "true")
+        self.btn_quick_ind.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quick_ind.clicked.connect(self._quick_run_inductive)
+
+        quick_row.addWidget(self.btn_quick_alpha)
+        quick_row.addWidget(self.btn_quick_ind)
+
+        lc_lay.addWidget(lc_title)
+        lc_lay.addWidget(self.lbl_idle_log)
+        lc_lay.addSpacing(4)
+        lc_lay.addLayout(quick_row)
+        ic_lay.addWidget(launch_card)
+        self.left_stack.addWidget(idle_canvas)  # index 0
+
+        # Page 1: Interactive PetriNetViewer
+        self.petri_viewer = PetriNetViewer(self)
+        self.left_stack.addWidget(self.petri_viewer)  # index 1
+
+        left_lay.addWidget(self.left_stack, stretch=1)
+        split_lay.addWidget(left_area, stretch=1)
+
+        # ================= RIGHT AREA: FLUXICON DISCO INSPECTOR DOCK =================
+        dock = QFrame()
+        dock.setObjectName("discoInspector")
+        dock.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        dock.setFixedWidth(392)
+        dock_outer = QVBoxLayout(dock)
+        dock_outer.setContentsMargins(0, 0, 0, 0)
+        dock_outer.setSpacing(0)
+
+        dock_scroll = QScrollArea()
+        dock_scroll.setWidgetResizable(True)
+        dock_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        dock_scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        dock_body = QWidget()
+        dock_body.setObjectName("discoDockBody")
+        dock_body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        dock_body.setStyleSheet("QWidget#discoDockBody { background-color: #E2E2E2; }")
+        d_lay = QVBoxLayout(dock_body)
+        d_lay.setContentsMargins(0, 0, 0, 12)
+        d_lay.setSpacing(0)
+
+        # ---- SECTION 1: DISCOVERY CONTROLS ----
+        d_lay.addWidget(_make_inspector_header("Process Discovery · PM4Py (F09)"))
+        sec1 = QWidget()
+        s1_lay = QVBoxLayout(sec1)
+        s1_lay.setContentsMargins(14, 12, 14, 12)
+        s1_lay.setSpacing(10)
 
         seg_track = QFrame()
         seg_track.setObjectName("segTrack")
@@ -123,221 +212,228 @@ class DiscoveryPage(QWidget):
 
         seg_lay.addWidget(self.btn_alpha)
         seg_lay.addWidget(self.btn_inductive)
-        row_top.addWidget(seg_track)
+        s1_lay.addWidget(seg_track)
 
-        # Inductive noise_threshold parameter
-        self.lbl_noise = QLabel("noise_threshold")
+        # Disco-style Noise Threshold Slider + Spinbox
+        noise_box = QFrame()
+        noise_box.setProperty("card", "true")
+        noise_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        nb_lay = QVBoxLayout(noise_box)
+        nb_lay.setContentsMargins(10, 8, 10, 8)
+        nb_lay.setSpacing(5)
+
+        nt_top = QHBoxLayout()
+        self.lbl_noise = QLabel("Noise Threshold (Inductive)")
         self.lbl_noise.setProperty("role", "muted")
         self.spn_noise = QDoubleSpinBox()
         self.spn_noise.setRange(0.0, 1.0)
         self.spn_noise.setSingleStep(0.05)
         self.spn_noise.setDecimals(2)
         self.spn_noise.setValue(0.00)
-        self.spn_noise.setFixedWidth(82)
-        self.spn_noise.setToolTip(
-            "Parameter noise_threshold untuk pm4py.discover_petri_net_inductive.\n"
-            "Baseline wajib protokol eksperimen: 0.00."
-        )
-        row_top.addWidget(self.lbl_noise)
-        row_top.addWidget(self.spn_noise)
+        self.spn_noise.setFixedWidth(74)
+        self.spn_noise.valueChanged.connect(self._on_spin_noise_changed)
+        nt_top.addWidget(self.lbl_noise, stretch=1)
+        nt_top.addWidget(self.spn_noise)
+        nb_lay.addLayout(nt_top)
 
-        row_top.addStretch()
+        self.sld_noise = QSlider(Qt.Orientation.Horizontal)
+        self.sld_noise.setRange(0, 100)
+        self.sld_noise.setValue(0)
+        self.sld_noise.valueChanged.connect(self._on_slider_noise_changed)
+        nb_lay.addWidget(self.sld_noise)
+        s1_lay.addWidget(noise_box)
 
-        self.btn_run = QPushButton("Jalankan Discovery && Evaluasi")
-        self.btn_run.setProperty("primary", "true")
-        self.btn_run.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_run.clicked.connect(self._emit_run)
-        row_top.addWidget(self.btn_run)
-        cc_outer.addLayout(row_top)
+        # Scope & Woflan timeout grid
+        cfg_grid = QGridLayout()
+        cfg_grid.setHorizontalSpacing(8)
+        cfg_grid.setVerticalSpacing(6)
 
-        row_bot = QHBoxLayout()
-        row_bot.setSpacing(12)
-
-        # Scope selector (Full Log vs Case-Based Subset per Section 3 item 3)
-        lbl_scope = QLabel("Cakupan evaluasi")
-        lbl_scope.setProperty("role", "muted")
+        lbl_sc = QLabel("Cakupan Data:")
+        lbl_sc.setProperty("role", "muted")
         self.cmb_scope = QComboBox()
-        self.cmb_scope.addItem("Seluruh Event Log (Utama)", "FULL")
-        self.cmb_scope.addItem("Subset Berbasis Case (Identik Antar-Algoritma)", "SUBSET")
+        self.cmb_scope.addItem("Seluruh Log (Utama)", "FULL")
+        self.cmb_scope.addItem("Subset Case Identik", "SUBSET")
         self.cmb_scope.currentIndexChanged.connect(self._on_scope_changed)
 
+        self.lbl_sub_n = QLabel("Jumlah Subset:")
+        self.lbl_sub_n.setProperty("role", "muted")
         self.spn_subset_cases = QSpinBox()
         self.spn_subset_cases.setRange(5, 100000)
         self.spn_subset_cases.setValue(10)
         self.spn_subset_cases.setSuffix(" case")
-        self.spn_subset_cases.setFixedWidth(98)
-        self.spn_subset_cases.setToolTip(
-            "Jumlah case pertama (urutan deterministik identik pada kedua algoritma) "
-            "bila menggunakan eksperimen pengganti berbasis subset case."
-        )
+        self.lbl_sub_n.setVisible(False)
         self.spn_subset_cases.setVisible(False)
 
-        row_bot.addWidget(lbl_scope)
-        row_bot.addWidget(self.cmb_scope)
-        row_bot.addWidget(self.spn_subset_cases)
-        row_bot.addSpacing(8)
-
-        # Soundness Woflan timeout
-        lbl_to = QLabel("Batas waktu Soundness (Woflan)")
+        lbl_to = QLabel("Batas Woflan:")
         lbl_to.setProperty("role", "muted")
         self.spn_timeout = QSpinBox()
         self.spn_timeout.setRange(5, 180)
         self.spn_timeout.setValue(int(DEFAULT_SOUNDNESS_TIMEOUT_SEC))
-        self.spn_timeout.setSuffix(" dtk")
-        self.spn_timeout.setFixedWidth(84)
-        self.spn_timeout.setToolTip(
-            "Batas waktu maksimum pemeriksaan pm4py.check_soundness (Woflan).\n"
-            "Jika terlampaui akibat state-space explosion pada model paralel besar, status ditampilkan N/A beserta penyebabnya."
-        )
-        row_bot.addWidget(lbl_to)
-        row_bot.addWidget(self.spn_timeout)
-        row_bot.addStretch()
-        cc_outer.addLayout(row_bot)
+        self.spn_timeout.setSuffix(" detik")
 
-        lay.addWidget(ctrl_card)
+        cfg_grid.addWidget(lbl_sc, 0, 0)
+        cfg_grid.addWidget(self.cmb_scope, 0, 1)
+        cfg_grid.addWidget(self.lbl_sub_n, 1, 0)
+        cfg_grid.addWidget(self.spn_subset_cases, 1, 1)
+        cfg_grid.addWidget(lbl_to, 2, 0)
+        cfg_grid.addWidget(self.spn_timeout, 2, 1)
+        cfg_grid.setColumnStretch(1, 1)
+        s1_lay.addLayout(cfg_grid)
 
-        # ---- Error Box (shown when discovery fails; prior results cleared) ----
-        self.error_box = QWidget()
-        err_lay = QVBoxLayout(self.error_box)
-        err_lay.setContentsMargins(0, 0, 0, 0)
-        err_lay.setSpacing(6)
-        self.lbl_error = QLabel("")
-        self.lbl_error.setProperty("role", "error")
-        self.lbl_error.setWordWrap(True)
-        err_lay.addWidget(self.lbl_error)
+        self.btn_run = QPushButton("▶  Jalankan Discovery && Evaluasi")
+        self.btn_run.setProperty("discoAccent", "true")
+        self.btn_run.setMinimumHeight(36)
+        self.btn_run.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_run.clicked.connect(self._emit_run)
+        s1_lay.addWidget(self.btn_run)
 
-        self.btn_err_detail = QPushButton("Lihat detail teknis")
-        self.btn_err_detail.setProperty("link", "true")
-        self.btn_err_detail.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_err_detail.clicked.connect(self._toggle_err_detail)
-        err_lay.addWidget(self.btn_err_detail, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.lbl_mode_badge = QLabel("")
+        self.lbl_mode_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_mode_badge.setVisible(False)
+        s1_lay.addWidget(self.lbl_mode_badge)
+        d_lay.addWidget(sec1)
 
-        self.txt_err_detail = QTextEdit()
-        self.txt_err_detail.setReadOnly(True)
-        self.txt_err_detail.setMaximumHeight(120)
-        self.txt_err_detail.setVisible(False)
-        err_lay.addWidget(self.txt_err_detail)
-        self.error_box.setVisible(False)
-        lay.addWidget(self.error_box)
+        # ---- SECTION 2: SOUNDNESS (F11) ----
+        d_lay.addWidget(_make_inspector_header("Correctness · Soundness (F11)"))
+        sec2 = QWidget()
+        s2_lay = QVBoxLayout(sec2)
+        s2_lay.setContentsMargins(14, 10, 14, 10)
+        s2_lay.setSpacing(6)
 
-        # ---- Not-yet-run placeholder ----
-        self.lbl_idle = QLabel(
-            "Pilih algoritma (Alpha Miner atau Inductive Miner) di atas, lalu klik "
-            "'Jalankan Discovery & Evaluasi' untuk menghasilkan Petri net dan mengukur kualitas model."
-        )
-        self.lbl_idle.setProperty("role", "muted")
-        self._idle_wrap = wrap_empty_state(self.lbl_idle)
-        lay.addWidget(self._idle_wrap, stretch=1)
-
-        # ---- Main Result Splitter (Top: Petri Net Viewer | Bottom: Metrics & Interpretation) ----
-        self.result_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.petri_viewer = PetriNetViewer(self)
-        self.petri_viewer.setMinimumHeight(250)
-        self.result_splitter.addWidget(self.petri_viewer)
-
-        bottom_scroll = QScrollArea()
-        bottom_scroll.setWidgetResizable(True)
-        bottom_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        bottom_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        bottom_body = QWidget()
-        bottom_body.setProperty("surface", "true")
-        bottom_body.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        b_lay = QVBoxLayout(bottom_body)
-        b_lay.setContentsMargins(0, 8, 6, 4)
-        b_lay.setSpacing(10)
-
-        # 5 Metric Cards Grid (Soundness + Fitness + Precision + Generalization + Simplicity)
-        metrics_grid = QGridLayout()
-        metrics_grid.setHorizontalSpacing(10)
-        metrics_grid.setVerticalSpacing(10)
-
-        # Card 0: Soundness (F11)
         snd_card = QFrame()
         snd_card.setProperty("card", "true")
         snd_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        snd_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        apply_card_shadow(snd_card)
         sc_lay = QVBoxLayout(snd_card)
         sc_lay.setContentsMargins(12, 10, 12, 10)
-        sc_lay.setSpacing(4)
-        snd_hdr = QLabel("Soundness")
-        snd_hdr.setProperty("role", "muted")
-        self.lbl_snd_badge = QLabel("—")
-        self.lbl_snd_badge.setProperty("role", "statusNA")
-        self.lbl_snd_sub = QLabel("")
-        self.lbl_snd_sub.setProperty("role", "metaMuted")
-        self.lbl_snd_sub.setWordWrap(True)
-        sc_lay.addWidget(snd_hdr)
-        sc_lay.addWidget(self.lbl_snd_badge, alignment=Qt.AlignmentFlag.AlignLeft)
-        sc_lay.addWidget(self.lbl_snd_sub)
-        sc_lay.addStretch()
-        metrics_grid.addWidget(snd_card, 0, 0)
+        sc_lay.setSpacing(5)
 
-        # Cards 1..4: Fitness, Precision, Generalization, Simplicity (F12)
-        self._metric_cards: dict[str, tuple[QLabel, QLabel]] = {}
-        quality_specs = [
-            ("fitness", "Fitness (log_fitness)"),
-            ("precision", "Precision"),
-            ("generalization", "Generalization"),
-            ("simplicity", "Simplicity"),
-        ]
-        for idx, (m_key, m_title) in enumerate(quality_specs, start=1):
+        snd_top = QHBoxLayout()
+        snd_lbl = QLabel("Status Woflan")
+        snd_lbl.setProperty("role", "sectionTitle")
+        self.lbl_snd_badge = QLabel("Belum dievaluasi")
+        self.lbl_snd_badge.setProperty("role", "countPill")
+        snd_top.addWidget(snd_lbl)
+        snd_top.addStretch()
+        snd_top.addWidget(self.lbl_snd_badge)
+        sc_lay.addLayout(snd_top)
+
+        self.lbl_snd_sub = QLabel("pm4py.check_soundness(net, im, fm)")
+        self.lbl_snd_sub.setProperty("role", "muted")
+        self.lbl_snd_sub.setWordWrap(True)
+        sc_lay.addWidget(self.lbl_snd_sub)
+        s2_lay.addWidget(snd_card)
+        d_lay.addWidget(sec2)
+
+        # ---- SECTION 3: 4 QUALITY DIMENSIONS GAUGES (F12) ----
+        d_lay.addWidget(_make_inspector_header("Kualitas Model · 4 Dimensi (F12)"))
+        sec3 = QWidget()
+        s3_lay = QVBoxLayout(sec3)
+        s3_lay.setContentsMargins(14, 10, 14, 10)
+        s3_lay.setSpacing(8)
+
+        self._metric_widgets: dict[str, tuple[QLabel, QProgressBar, QLabel]] = {}
+        for m_key, m_title, gauge_color in (
+            ("fitness", "Fitness (log_fitness)", "blue"),
+            ("precision", "Precision", "orange"),
+            ("generalization", "Generalization", "blue"),
+            ("simplicity", "Simplicity", "orange"),
+        ):
             m_card = QFrame()
             m_card.setProperty("card", "true")
             m_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            m_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            apply_card_shadow(m_card)
             mc_lay = QVBoxLayout(m_card)
-            mc_lay.setContentsMargins(12, 10, 12, 10)
+            mc_lay.setContentsMargins(11, 8, 11, 8)
             mc_lay.setSpacing(4)
-            mh = QLabel(m_title)
-            mh.setProperty("role", "muted")
-            mv = QLabel("—")
-            mv.setProperty("role", "metricValue")
-            mv.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            ms = QLabel("")
-            ms.setProperty("role", "metaMuted")
-            ms.setWordWrap(True)
-            mc_lay.addWidget(mh)
-            mc_lay.addWidget(mv)
-            mc_lay.addWidget(ms)
-            mc_lay.addStretch()
-            metrics_grid.addWidget(m_card, 0, idx)
-            self._metric_cards[m_key] = (mv, ms)
 
-        for col_i in range(5):
-            metrics_grid.setColumnStretch(col_i, 1)
-        b_lay.addLayout(metrics_grid)
+            top_r = QHBoxLayout()
+            tl = QLabel(m_title)
+            tl.setProperty("role", "sectionTitle")
+            vl = QLabel("—")
+            vl.setStyleSheet("font-size: 16px; font-weight: 700;")
+            vl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            top_r.addWidget(tl)
+            top_r.addStretch()
+            top_r.addWidget(vl)
+            mc_lay.addLayout(top_r)
 
-        # Execution Protocol Metadata + Diagnostics & Interpretation side-by-side
-        detail_row = QHBoxLayout()
-        detail_row.setSpacing(12)
+            bar_g = QProgressBar()
+            bar_g.setRange(0, 1000)
+            bar_g.setValue(0)
+            bar_g.setTextVisible(False)
+            if gauge_color == "orange":
+                bar_g.setProperty("metricGauge", "orange")
+            mc_lay.addWidget(bar_g)
 
-        meta_card = QFrame()
-        meta_card.setProperty("card", "true")
-        meta_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        meta_card.setMinimumWidth(330)
-        meta_card.setMaximumWidth(440)
-        mt_lay = QVBoxLayout(meta_card)
-        mt_lay.setContentsMargins(14, 12, 14, 12)
-        mt_lay.setSpacing(6)
-        mt_hdr = QLabel("Protokol & Catatan Eksekusi")
-        mt_hdr.setProperty("role", "sectionTitle")
-        mt_lay.addWidget(mt_hdr)
+            sl = QLabel("Menunggu eksekusi…")
+            sl.setProperty("role", "metaMuted")
+            sl.setWordWrap(True)
+            mc_lay.addWidget(sl)
+
+            s3_lay.addWidget(m_card)
+            self._metric_widgets[m_key] = (vl, bar_g, sl)
+
+        d_lay.addWidget(sec3)
+
+        # ---- SECTION 4: INTERPRETATION & EXECUTION PROTOCOL ----
+        d_lay.addWidget(_make_inspector_header("Interpretasi & Protokol Eksekusi"))
+        sec4 = QWidget()
+        s4_lay = QVBoxLayout(sec4)
+        s4_lay.setContentsMargins(14, 10, 14, 10)
+        s4_lay.setSpacing(8)
+
+        sub_seg = QFrame()
+        sub_seg.setObjectName("segTrack")
+        sub_seg.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        ss_lay = QHBoxLayout(sub_seg)
+        ss_lay.setContentsMargins(2, 2, 2, 2)
+        ss_lay.setSpacing(2)
+
+        self.btn_tab_interp = QPushButton("Interpretasi")
+        self.btn_tab_interp.setProperty("segment", "left")
+        self.btn_tab_interp.setCheckable(True)
+        self.btn_tab_interp.setChecked(True)
+        self.btn_tab_interp.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tab_interp.clicked.connect(lambda: self._switch_detail_tab(0))
+
+        self.btn_tab_proto = QPushButton("Protokol & Diagnostik")
+        self.btn_tab_proto.setProperty("segment", "right")
+        self.btn_tab_proto.setCheckable(True)
+        self.btn_tab_proto.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tab_proto.clicked.connect(lambda: self._switch_detail_tab(1))
+
+        ss_lay.addWidget(self.btn_tab_interp)
+        ss_lay.addWidget(self.btn_tab_proto)
+        s4_lay.addWidget(sub_seg)
+
+        self.detail_stack = QStackedWidget()
+
+        self.lbl_interp = QLabel("Jalankan algoritma untuk melihat interpretasi otomatis kelima dimensi evaluasi.")
+        self.lbl_interp.setProperty("role", "notesBox")
+        self.lbl_interp.setWordWrap(True)
+        self.lbl_interp.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.lbl_interp.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail_stack.addWidget(self.lbl_interp)
+
+        proto_box = QFrame()
+        proto_box.setProperty("card", "true")
+        proto_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        pb_lay = QVBoxLayout(proto_box)
+        pb_lay.setContentsMargins(10, 10, 10, 10)
+        pb_lay.setSpacing(6)
 
         meta_grid = QGridLayout()
-        meta_grid.setHorizontalSpacing(14)
+        meta_grid.setHorizontalSpacing(10)
         meta_grid.setVerticalSpacing(4)
         self._exec_labels: dict[str, QLabel] = {}
         for r_idx, (k, cap) in enumerate(
             [
-                ("algo", "Algoritma & Fungsi"),
+                ("algo", "Fungsi"),
                 ("params", "Parameter"),
-                ("scope", "Data Dievaluasi"),
-                ("mapping", "Pemetaan Atribut"),
-                ("disc_time", "Waktu Discovery"),
-                ("eval_time", "Waktu Evaluasi"),
-                ("pm4py_ver", "Versi PM4Py"),
+                ("scope", "Evaluasi"),
+                ("mapping", "Atribut"),
+                ("disc_time", "T. Discovery"),
+                ("eval_time", "T. Evaluasi"),
+                ("pm4py_ver", "PM4Py"),
             ]
         ):
             kl = QLabel(cap)
@@ -348,41 +444,38 @@ class DiscoveryPage(QWidget):
             meta_grid.addWidget(kl, r_idx, 0, Qt.AlignmentFlag.AlignTop)
             meta_grid.addWidget(vl, r_idx, 1)
             self._exec_labels[k] = vl
-        mt_lay.addLayout(meta_grid)
-        mt_lay.addStretch()
-        detail_row.addWidget(meta_card)
+        meta_grid.setColumnStretch(1, 1)
+        pb_lay.addLayout(meta_grid)
 
-        interp_card = QFrame()
-        interp_card.setProperty("card", "true")
-        interp_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        ip_lay = QVBoxLayout(interp_card)
-        ip_lay.setContentsMargins(14, 12, 14, 12)
-        ip_lay.setSpacing(6)
-        ip_hdr = QLabel("Diagnostik Soundness & Interpretasi Dimensi Kualitas")
-        ip_hdr.setProperty("role", "sectionTitle")
         self.lbl_diag_box = QLabel("")
         self.lbl_diag_box.setProperty("role", "notesBox")
         self.lbl_diag_box.setWordWrap(True)
         self.lbl_diag_box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_interp = QLabel("")
-        self.lbl_interp.setWordWrap(True)
-        self.lbl_interp.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_interp.setStyleSheet("line-height: 1.35;")
-        ip_lay.addWidget(ip_hdr)
-        ip_lay.addWidget(self.lbl_diag_box)
-        ip_lay.addWidget(self.lbl_interp)
-        ip_lay.addStretch()
-        detail_row.addWidget(interp_card, stretch=1)
+        pb_lay.addWidget(self.lbl_diag_box)
+        self.detail_stack.addWidget(proto_box)
 
-        b_lay.addLayout(detail_row)
-        bottom_scroll.setWidget(bottom_body)
-        self.result_splitter.addWidget(bottom_scroll)
-        self.result_splitter.setSizes([350, 270])
-        self.result_splitter.setVisible(False)
-        lay.addWidget(self.result_splitter, stretch=1)
+        s4_lay.addWidget(self.detail_stack)
+
+        self.btn_export_csv = QPushButton("Ekspor Hasil Evaluasi (CSV)")
+        self.btn_export_csv.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export_csv.setEnabled(False)
+        self.btn_export_csv.clicked.connect(self._prompt_export_csv)
+        s4_lay.addWidget(self.btn_export_csv)
+
+        d_lay.addWidget(sec4)
+        d_lay.addStretch()
+
+        dock_scroll.setWidget(dock_body)
+        dock_outer.addWidget(dock_scroll)
+        split_lay.addWidget(dock)
 
         self._update_algo_controls()
         self.content.setVisible(False)
+
+    def _switch_detail_tab(self, idx: int) -> None:
+        self.detail_stack.setCurrentIndex(idx)
+        self.btn_tab_interp.setChecked(idx == 0)
+        self.btn_tab_proto.setChecked(idx == 1)
 
     def _select_algo(self, algo_key: str) -> None:
         self._selected_algo = algo_key
@@ -394,17 +487,42 @@ class DiscoveryPage(QWidget):
         is_ind = self._selected_algo == ALGO_INDUCTIVE
         self.lbl_noise.setEnabled(is_ind)
         self.spn_noise.setEnabled(is_ind)
+        self.sld_noise.setEnabled(is_ind)
+
+    def _on_slider_noise_changed(self, val: int) -> None:
+        self.spn_noise.blockSignals(True)
+        self.spn_noise.setValue(val / 100.0)
+        self.spn_noise.blockSignals(False)
+
+    def _on_spin_noise_changed(self, val: float) -> None:
+        self.sld_noise.blockSignals(True)
+        self.sld_noise.setValue(int(round(val * 100)))
+        self.sld_noise.blockSignals(False)
 
     def _on_scope_changed(self) -> None:
         is_sub = self.cmb_scope.currentData() == "SUBSET"
+        self.lbl_sub_n.setVisible(is_sub)
         self.spn_subset_cases.setVisible(is_sub)
+
+    def _quick_run_alpha(self) -> None:
+        self._select_algo(ALGO_ALPHA)
+        self._emit_run()
+
+    def _quick_run_inductive(self) -> None:
+        self._select_algo(ALGO_INDUCTIVE)
+        self.spn_noise.setValue(0.00)
+        self._emit_run()
 
     def set_busy(self, busy: bool) -> None:
         has_log = self._log is not None
         self.btn_run.setEnabled((not busy) and has_log)
+        self.btn_quick_alpha.setEnabled((not busy) and has_log)
+        self.btn_quick_ind.setEnabled((not busy) and has_log)
         self.btn_alpha.setEnabled(not busy)
         self.btn_inductive.setEnabled(not busy)
-        self.spn_noise.setEnabled((not busy) and self._selected_algo == ALGO_INDUCTIVE)
+        is_ind = self._selected_algo == ALGO_INDUCTIVE
+        self.spn_noise.setEnabled((not busy) and is_ind)
+        self.sld_noise.setEnabled((not busy) and is_ind)
         self.cmb_scope.setEnabled(not busy)
         self.spn_subset_cases.setEnabled(not busy)
         self.spn_timeout.setEnabled(not busy)
@@ -414,8 +532,13 @@ class DiscoveryPage(QWidget):
         self._current_result = None
         self.clear_error()
         self.spn_subset_cases.setMaximum(max(5, log.total_cases))
-        if log.total_cases < 15:
+        if log.total_cases < 10:
             self.spn_subset_cases.setValue(max(1, log.total_cases))
+        self.lbl_idle_log.setText(
+            f"Log aktif: {log.file_name} ({format_int_id(log.total_cases)} case · "
+            f"{format_int_id(log.total_events)} event · {format_int_id(log.total_activities)} aktivitas).\n"
+            f"Pilih algoritma untuk memvisualisasikan Petri net dan menghitung kualitas model."
+        )
         self.clear_active_result()
         self._empty_wrap.setVisible(False)
         self.content.setVisible(True)
@@ -429,15 +552,19 @@ class DiscoveryPage(QWidget):
         self._empty_wrap.setVisible(True)
 
     def clear_active_result(self) -> None:
-        """Clear displayed Petri net & metrics so prior results never persist after reset or failure."""
+        """Reset displayed Petri net & metrics so stale results never remain on screen."""
         self._current_result = None
         self.petri_viewer.clear_diagram()
+        self.left_stack.setCurrentIndex(0)
         self.lbl_mode_badge.setVisible(False)
-        self.result_splitter.setVisible(False)
-        self._idle_wrap.setVisible(True)
-
-    def set_export_enabled(self, has_any_runs: bool) -> None:
-        self.btn_export_csv.setEnabled(has_any_runs)
+        self.lbl_snd_badge.setText("Belum dievaluasi")
+        self._set_badge_role(self.lbl_snd_badge, "countPill")
+        self.lbl_snd_sub.setText("pm4py.check_soundness(net, im, fm)")
+        for _k, (vl, bar_g, sl) in self._metric_widgets.items():
+            vl.setText("—")
+            vl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['text_muted']};")
+            bar_g.setValue(0)
+            sl.setText("Menunggu eksekusi…")
 
     def show_error(self, message: str, detail: str = "") -> None:
         self.clear_active_result()
@@ -473,39 +600,37 @@ class DiscoveryPage(QWidget):
         lbl.style().polish(lbl)
 
     def set_discovery_result(self, res: DiscoveryModelResult, has_any_runs: bool = True) -> None:
-        """Render discovered Petri net, soundness status, 4 quality metrics, and execution protocol."""
+        """Render discovered Petri net on Left Canvas & populate Right Disco Inspector."""
         self._current_result = res
         self.clear_error()
-        self._idle_wrap.setVisible(False)
-        self.result_splitter.setVisible(True)
+        self.left_stack.setCurrentIndex(1)
         self.btn_export_csv.setEnabled(has_any_runs)
 
-        # Header badge (Subset vs Baseline vs Exploration)
         if res.is_subset:
-            self.lbl_mode_badge.setText(f"Subset Berbasis Case ({format_int_id(res.evaluated_cases)} case)")
+            self.lbl_mode_badge.setText(f"Mode: Subset Berbasis Case ({format_int_id(res.evaluated_cases)} case)")
             self._set_badge_role(self.lbl_mode_badge, "subsetBadge")
             self.lbl_mode_badge.setVisible(True)
         elif not res.is_baseline:
-            self.lbl_mode_badge.setText("Parameter Eksplorasi")
+            self.lbl_mode_badge.setText("Mode: Eksplorasi Parameter")
             self._set_badge_role(self.lbl_mode_badge, "explorationBadge")
             self.lbl_mode_badge.setVisible(True)
         else:
-            self.lbl_mode_badge.setText("Protokol Baseline (Full Log)")
+            self.lbl_mode_badge.setText("Protokol Baseline (Seluruh Event Log)")
             self._set_badge_role(self.lbl_mode_badge, "countPill")
             self.lbl_mode_badge.setVisible(True)
 
-        # 1. Build & show Petri net diagram (F10)
+        # 1. Build & render Disco heatmap Petri net
         param_str = (
             ", ".join(f"{k}={v}" for k, v in res.parameters.items())
             if res.parameters
-            else "pengaturan default"
+            else "default"
         )
         diag_title = (
             f"{res.algorithm_label} ({param_str}) — {res.file_name} "
             f"[{format_int_id(res.evaluated_cases)} case, {format_int_id(res.evaluated_events)} event]"
         )
         mark_summary = (
-            f"Initial Marking: {res.initial_marking_str}  ·  "
+            f"Initial Marking: {res.initial_marking_str}   ·   "
             f"Final Marking: {res.final_marking_str}"
         )
         layout = build_petri_layout(
@@ -514,6 +639,7 @@ class DiscoveryPage(QWidget):
             res.final_marking,
             title=diag_title,
             subtitle=mark_summary,
+            activity_frequencies=res.activity_frequencies,
         )
         base_log = os.path.splitext(res.file_name)[0].replace(" ", "_").lower()
         slug = f"petri_{res.algorithm_key}_{base_log}"
@@ -522,7 +648,7 @@ class DiscoveryPage(QWidget):
         self.petri_viewer.lbl_heading.setText(f"Petri Net — {res.algorithm_label}")
         self.petri_viewer.set_petri_layout(layout, marking_summary=mark_summary, default_slug=slug)
 
-        # 2. Soundness Card (F11)
+        # 2. Soundness Card
         snd = res.soundness
         if snd is None:
             self.lbl_snd_badge.setText("N/A")
@@ -542,76 +668,69 @@ class DiscoveryPage(QWidget):
                 self.lbl_snd_sub.setText(f"{short_reason} ({format_float_id(snd.elapsed_seconds, 2)} dtk)")
             else:
                 self._set_badge_role(self.lbl_snd_badge, "statusNA")
-                self.lbl_snd_sub.setText("Gagal / batas waktu Woflan terlampaui (lihat diagnostik)")
+                self.lbl_snd_sub.setText(snd.failure_reason or "Gagal dihitung")
 
-            diag_parts = [f"Fungsi: pm4py.check_soundness(net, im, fm) → Status: {snd.status}"]
+            diag_parts = [f"pm4py.check_soundness → {snd.status}"]
             if snd.diagnostics:
-                diag_parts.append("Diagnostik Woflan: " + " | ".join(snd.diagnostics))
+                diag_parts.append("Diagnostik: " + " | ".join(snd.diagnostics))
             for ek, ev in snd.extra_info.items():
                 diag_parts.append(f"{ek}: {ev}")
             if snd.failure_reason:
-                diag_parts.append(f"Penyebab N/A: {snd.failure_reason}")
+                diag_parts.append(f"Catatan N/A: {snd.failure_reason}")
             diag_text = "\n".join(diag_parts)
 
         self.lbl_diag_box.setText(diag_text)
 
-        # 3. Four Quality Dimension Cards (F12)
+        # 3. Four Quality Dimension Gauges
         metric_objs: dict[str, MetricValue | None] = {
             "fitness": res.fitness,
             "precision": res.precision,
             "generalization": res.generalization,
             "simplicity": res.simplicity,
         }
-        for m_key, (val_lbl, sub_lbl) in self._metric_cards.items():
+        for m_key, (vl, bar_g, sl) in self._metric_widgets.items():
             mv = metric_objs.get(m_key)
             if mv is None:
-                val_lbl.setText("N/A")
-                val_lbl.setStyleSheet(f"color: {COLORS['warning']};")
-                sub_lbl.setText("Tidak tersedia")
+                vl.setText("N/A")
+                vl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['warning']};")
+                bar_g.setValue(0)
+                sl.setText("Tidak tersedia")
                 continue
 
-            val_lbl.setText(mv.display)
-            if mv.is_available:
-                val_lbl.setStyleSheet(f"color: {COLORS['text_primary']};")
+            vl.setText(mv.display)
+            if mv.is_available and mv.value is not None:
+                vl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['text_primary']};")
+                bar_g.setValue(max(0, min(1000, int(round(mv.value * 1000)))))
                 if m_key == "fitness" and "percentage_of_fitting_traces" in mv.details:
                     pct_fit = mv.details["percentage_of_fitting_traces"]
-                    avg_fit = mv.details.get("average_trace_fitness", mv.value or 0.0)
-                    sub_lbl.setText(
-                        f"avg trace {format_float_id(avg_fit, 4)} · fit {format_float_id(pct_fit, 1)}% "
+                    avg_fit = mv.details.get("average_trace_fitness", mv.value)
+                    sl.setText(
+                        f"avg trace {format_float_id(avg_fit, 4)} · trace fit {format_float_id(pct_fit, 1)}% "
                         f"({format_float_id(mv.elapsed_seconds, 2)} dtk)"
                     )
                 else:
-                    sub_lbl.setText(
+                    sl.setText(
                         f"{mv.pm4py_call.split('(')[0]} ({format_float_id(mv.elapsed_seconds, 2)} dtk)"
                     )
-                val_lbl.setToolTip(f"{mv.pm4py_call}\nNilai presisi penuh: {mv.value:.6f}")
             else:
-                val_lbl.setStyleSheet(f"color: {COLORS['warning']};")
-                sub_lbl.setText(f"Gagal: {mv.failure_reason}")
-                val_lbl.setToolTip(mv.failure_reason)
+                vl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['warning']};")
+                bar_g.setValue(0)
+                sl.setText(f"N/A — {mv.failure_reason}")
 
-        # 4. Execution Protocol Metadata (Section 3 item 4)
-        mono = f"font-family:'{MONO_FONT_FAMILY}',Consolas,monospace;font-size:12px;"
-        self._exec_labels["algo"].setText(
-            f"<b>{res.algorithm_label}</b><br><span style='{mono};color:{COLORS['text_secondary']}'>"
-            f"{res.pm4py_discovery_call}</span>"
-        )
+        # 4. Protocol & Interpretation
+        mono = f"font-family:'{MONO_FONT_FAMILY}',Consolas,monospace;font-size:11.5px;"
+        self._exec_labels["algo"].setText(f"<span style='{mono}'>{res.pm4py_discovery_call}</span>")
         self._exec_labels["params"].setText(param_str)
         self._exec_labels["scope"].setText(
             f"{format_int_id(res.evaluated_cases)} case · {format_int_id(res.evaluated_events)} event · "
-            f"{format_int_id(res.evaluated_activities)} aktivitas"
-            + (" (Subset Case)" if res.is_subset else " (Seluruh Log)")
+            f"{format_int_id(res.evaluated_activities)} akt."
         )
         self._exec_labels["mapping"].setText(
-            f"case={res.case_id_key}, act={res.activity_key}, time={res.timestamp_key}"
+            f"{res.case_id_key}, {res.activity_key}, {res.timestamp_key}"
         )
-        self._exec_labels["disc_time"].setText(
-            f"{format_float_id(res.discovery_seconds, 4)} detik (murni discovery, tanpa impor/render)"
-        )
+        self._exec_labels["disc_time"].setText(f"{format_float_id(res.discovery_seconds, 4)} detik")
         self._exec_labels["eval_time"].setText(f"{format_float_id(res.evaluation_seconds, 2)} detik")
         self._exec_labels["pm4py_ver"].setText(res.pm4py_version)
-
-        # 5. Interpretation
         self.lbl_interp.setText(res.interpretation_text)
 
     def _prompt_export_csv(self) -> None:

@@ -330,6 +330,8 @@ def format_trace_for_display(trace_df: pd.DataFrame, show_extra_attrs: bool = Fa
 
     if "org:resource" in trace_df.columns:
         data["Resource"] = trace_df["org:resource"].fillna("").to_numpy(copy=False)
+    elif "org:group" in trace_df.columns:
+        data["Resource"] = trace_df["org:group"].fillna("").to_numpy(copy=False)
     else:
         data["Resource"] = ["-"] * len(trace_df)
 
@@ -343,6 +345,8 @@ def format_trace_for_display(trace_df: pd.DataFrame, show_extra_attrs: bool = Fa
             "_orig_idx",
             "_pos_in_case",
         }
+        if "org:resource" not in trace_df.columns and "org:group" in trace_df.columns:
+            skip.add("org:group")
         for col in trace_df.columns:
             if col in skip or str(col).startswith("_"):
                 continue

@@ -243,6 +243,12 @@ class SoalPage(QWidget):
         self.lbl_question.setWordWrap(True)
         r_lay.addWidget(self.lbl_question)
 
+        self.lbl_compat_notice = QLabel("")
+        self.lbl_compat_notice.setProperty("role", "notesBox")
+        self.lbl_compat_notice.setWordWrap(True)
+        self.lbl_compat_notice.setVisible(False)
+        r_lay.addWidget(self.lbl_compat_notice)
+
         self.lbl_not_run = QLabel("Belum dijalankan. Klik 'Jalankan soal ini' atau 'Jalankan semua'.")
         self.lbl_not_run.setProperty("role", "muted")
         self._not_run_wrap = wrap_empty_state(self.lbl_not_run)
@@ -439,6 +445,19 @@ class SoalPage(QWidget):
         self._results.clear()
         for item in self._items.values():
             item.set_result(None)
+
+        acts_low = {str(a).strip().lower() for a in log.df["concept:name"].unique().tolist()}
+        is_bpic_like = "o_accepted" in acts_low or "w_assess potential fraud" in acts_low
+        if not is_bpic_like:
+            self.lbl_compat_notice.setText(
+                f"Catatan: Berkas aktif ({log.file_name}) bukan BPI Challenge 2017. "
+                "Soal 11.7 A & B berlaku umum untuk semua log, sedangkan parameter default 11.7 C–E, "
+                "11.15, 11.18, dan 11.22 merujuk aktivitas BPIC17 (Anda tetap dapat mengubah parameter aktivitas)."
+            )
+            self.lbl_compat_notice.setVisible(True)
+        else:
+            self.lbl_compat_notice.setVisible(False)
+
         self._empty_wrap.setVisible(False)
         self.splitter.setVisible(True)
         self.set_busy(False)

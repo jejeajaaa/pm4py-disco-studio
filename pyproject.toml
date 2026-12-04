@@ -1,0 +1,11 @@
+[project]
+name = "pm4py-process-mining-studio"
+version = "2.0.0"
+description = "General-purpose desktop Process Mining application built on Python, PM4Py, and PySide6 (Tahap 1 BPIC17 & Tahap 2 Sepsis Process Discovery)."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

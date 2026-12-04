@@ -21,6 +21,16 @@ _SVG_PATHS: dict[str, str] = {
         '<line x1="8" y1="13" x2="8" y2="3.5"/>'
         '<line x1="12.5" y1="13" x2="12.5" y2="6.5"/>'
     ),
+    "discovery": (
+        '<circle cx="3.2" cy="8" r="1.8"/>'
+        '<rect x="6.5" y="2.5" width="3.2" height="3.2" rx="0.7"/>'
+        '<rect x="6.5" y="10.3" width="3.2" height="3.2" rx="0.7"/>'
+        '<circle cx="12.8" cy="8" r="1.8"/>'
+        '<path d="M4.8 7.1L6.5 4.6"/>'
+        '<path d="M4.8 8.9L6.5 11.4"/>'
+        '<path d="M9.7 4.6L11.2 7.1"/>'
+        '<path d="M9.7 11.4L11.2 8.9"/>'
+    ),
     "soal": (
         '<polyline points="2.2 4.6 3.5 5.9 5.8 3.4"/>'
         '<line x1="8" y1="4.8" x2="13.8" y2="4.8"/>'

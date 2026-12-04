@@ -264,7 +264,7 @@ QFrame#segTrack {{
     border-radius: 8px;
 }}
 
-QPushButton[segment="left"], QPushButton[segment="right"] {{
+QPushButton[segment="left"], QPushButton[segment="middle"], QPushButton[segment="right"] {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: 6px;
@@ -276,11 +276,11 @@ QPushButton[segment="left"], QPushButton[segment="right"] {{
     font-weight: 500;
 }}
 
-QPushButton[segment="left"]:hover, QPushButton[segment="right"]:hover {{
+QPushButton[segment="left"]:hover, QPushButton[segment="middle"]:hover, QPushButton[segment="right"]:hover {{
     color: {c['text_primary']};
 }}
 
-QPushButton[segment="left"]:checked, QPushButton[segment="right"]:checked {{
+QPushButton[segment="left"]:checked, QPushButton[segment="middle"]:checked, QPushButton[segment="right"]:checked {{
     background-color: {c['bg_shell']};
     border: 1px solid {c['border']};
     color: {c['text_primary']};
@@ -288,7 +288,7 @@ QPushButton[segment="left"]:checked, QPushButton[segment="right"]:checked {{
 }}
 
 /* Inputs */
-QLineEdit, QComboBox, QSpinBox {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background-color: {c['bg_subtle']};
     border: 1px solid transparent;
     border-radius: 8px;
@@ -299,12 +299,12 @@ QLineEdit, QComboBox, QSpinBox {{
     color: {c['text_primary']};
 }}
 
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 1px solid {c['border_strong']};
     background-color: {c['bg_shell']};
 }}
 
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {c['text_muted']};
 }}
 
@@ -416,6 +416,46 @@ QLabel[role="explorationBadge"] {{
     border-radius: 6px;
     padding: 2px 8px;
     font-size: 12px;
+    font-weight: 600;
+}}
+
+QLabel[role="subsetBadge"] {{
+    color: {c['info']};
+    background-color: {c['info_tint']};
+    border: none;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QLabel[role="statusSound"] {{
+    color: {c['success']};
+    background-color: {c['success_tint']};
+    border: none;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+QLabel[role="statusNotSound"] {{
+    color: {c['danger']};
+    background-color: {c['danger_tint']};
+    border: none;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+QLabel[role="statusNA"] {{
+    color: {c['warning']};
+    background-color: {c['warning_tint']};
+    border: none;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 13px;
     font-weight: 600;
 }}
 

@@ -1,4 +1,4 @@
-"""F02: Overview page — core log metrics, activity frequencies, and searchable case durations."""
+"""F02 & F08: General-purpose Overview page — metrics, activities, variants, and case durations."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from gui.table_models import DataFrameTableModel, configure_fast_table
 
 
 class OverviewPage(QWidget):
-    """Halaman Ringkasan (F02): metrik dasar, frekuensi aktivitas, dan tabel durasi per case."""
+    """Halaman Ringkasan (F02): metrik umum, frekuensi aktivitas, varian trace, dan durasi per case."""
 
     open_case_requested = Signal(str)
 
@@ -36,7 +36,7 @@ class OverviewPage(QWidget):
         root.setContentsMargins(32, 28, 32, 20)
         root.setSpacing(16)
 
-        self.empty_label = QLabel("Belum ada log. Buka file di tab Data.")
+        self.empty_label = QLabel("Belum ada event log. Buka berkas di halaman Data.")
         self.empty_label.setProperty("role", "muted")
         self._empty_wrap = wrap_empty_state(self.empty_label)
         root.addWidget(self._empty_wrap)
@@ -47,7 +47,7 @@ class OverviewPage(QWidget):
         lay.setSpacing(16)
         root.addWidget(self.content)
 
-        title = QLabel("Ringkasan log")
+        title = QLabel("Ringkasan Event Log")
         title.setProperty("role", "pageTitle")
         lay.addWidget(title)
 
@@ -59,7 +59,7 @@ class OverviewPage(QWidget):
         metrics_spec = [
             ("cases", "Case"),
             ("events", "Event"),
-            ("activities", "Aktivitas"),
+            ("activities", "Aktivitas & Varian"),
             ("period", "Periode"),
             ("mean", "Rata-rata durasi"),
             ("median", "Median durasi"),
@@ -84,7 +84,7 @@ class OverviewPage(QWidget):
             cards_grid.setColumnStretch(col_i, 1)
         lay.addLayout(cards_grid)
 
-        # Controls row: segmented track + unit/precision + search
+        # Controls row: 3-way segmented track + unit/precision + search
         ctrl = QHBoxLayout()
         ctrl.setSpacing(10)
 
@@ -102,6 +102,12 @@ class OverviewPage(QWidget):
         self.btn_act.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_act.clicked.connect(lambda: self._switch_mode("activity"))
 
+        self.btn_var = QPushButton("Varian")
+        self.btn_var.setProperty("segment", "middle")
+        self.btn_var.setCheckable(True)
+        self.btn_var.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_var.clicked.connect(lambda: self._switch_mode("variant"))
+
         self.btn_dur = QPushButton("Durasi per case")
         self.btn_dur.setProperty("segment", "right")
         self.btn_dur.setCheckable(True)
@@ -109,13 +115,14 @@ class OverviewPage(QWidget):
         self.btn_dur.clicked.connect(lambda: self._switch_mode("duration"))
 
         seg_row.addWidget(self.btn_act)
+        seg_row.addWidget(self.btn_var)
         seg_row.addWidget(self.btn_dur)
         ctrl.addWidget(seg_track)
 
         self.lbl_unit = QLabel("Satuan")
         self.lbl_unit.setProperty("role", "muted")
         self.cmb_unit = QComboBox()
-        self.cmb_unit.addItems(["Hari", "Jam"])
+        self.cmb_unit.addItems(["Hari", "Jam", "Menit"])
         self.cmb_unit.currentIndexChanged.connect(self._refresh_table)
 
         self.lbl_prec = QLabel("Ketelitian")
@@ -138,13 +145,12 @@ class OverviewPage(QWidget):
         ctrl.addWidget(self.lbl_hint)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Cari aktivitas atau case…")
+        self.search_input.setPlaceholderText("Cari aktivitas, varian, atau case…")
         self.search_input.setFixedWidth(240)
         self.search_input.textChanged.connect(self._on_search)
         ctrl.addWidget(self.search_input)
         lay.addLayout(ctrl)
 
-        # Table inside card wrapper (no drop shadow on table)
         self._model = DataFrameTableModel(parent=self)
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -184,6 +190,7 @@ class OverviewPage(QWidget):
     def _switch_mode(self, mode: str) -> None:
         self._mode = mode
         self.btn_act.setChecked(mode == "activity")
+        self.btn_var.setChecked(mode == "variant")
         self.btn_dur.setChecked(mode == "duration")
         self._update_unit_visibility()
         self.search_input.clear()
@@ -200,8 +207,13 @@ class OverviewPage(QWidget):
     def _decimals(self) -> int:
         return self.cmb_prec.currentIndex() + 1
 
-    def _is_hours(self) -> bool:
-        return self.cmb_unit.currentIndex() == 1
+    def _unit_mode(self) -> str:
+        idx = self.cmb_unit.currentIndex()
+        if idx == 1:
+            return "hours"
+        if idx == 2:
+            return "minutes"
+        return "days"
 
     def _refresh_metrics(self) -> None:
         if self._stats is None:
@@ -210,7 +222,9 @@ class OverviewPage(QWidget):
         dec = self._decimals()
         self._metric_values["cases"].setText(format_int_id(s.total_cases))
         self._metric_values["events"].setText(format_int_id(s.total_events))
-        self._metric_values["activities"].setText(format_int_id(s.total_activities))
+        self._metric_values["activities"].setText(
+            f"{format_int_id(s.total_activities)}  ·  {format_int_id(s.total_variants)} var"
+        )
         if s.start_time is not None and s.end_time is not None:
             self._metric_values["period"].setText(
                 f"{s.start_time.strftime('%d %b %Y')} – {s.end_time.strftime('%d %b %Y')}"
@@ -218,9 +232,13 @@ class OverviewPage(QWidget):
         else:
             self._metric_values["period"].setText("—")
 
-        if self._is_hours():
+        u = self._unit_mode()
+        if u == "hours":
             self._metric_values["mean"].setText(f"{format_float_id(s.mean_duration_hours, dec)} jam")
             self._metric_values["median"].setText(f"{format_float_id(s.median_duration_hours, dec)} jam")
+        elif u == "minutes":
+            self._metric_values["mean"].setText(f"{format_float_id(s.mean_duration_minutes, dec)} mnt")
+            self._metric_values["median"].setText(f"{format_float_id(s.median_duration_minutes, dec)} mnt")
         else:
             self._metric_values["mean"].setText(f"{format_float_id(s.mean_duration_days, dec)} hari")
             self._metric_values["median"].setText(f"{format_float_id(s.median_duration_days, dec)} hari")
@@ -233,10 +251,17 @@ class OverviewPage(QWidget):
         self.table.setSortingEnabled(False)
         if self._mode == "activity":
             self._model.set_dataframe(self._stats.activity_df, float_decimals=2)
+        elif self._mode == "variant":
+            self._model.set_dataframe(self._stats.variant_df, float_decimals=2)
         else:
             cd = self._stats.case_durations_df
-            unit_col = "Durasi (jam)" if self._is_hours() else "Durasi (hari)"
-            dur_vals = cd["duration_hours"] if self._is_hours() else cd["duration_days"]
+            u = self._unit_mode()
+            if u == "hours":
+                unit_col, dur_vals = "Durasi (jam)", cd["duration_hours"]
+            elif u == "minutes":
+                unit_col, dur_vals = "Durasi (menit)", cd["duration_minutes"]
+            else:
+                unit_col, dur_vals = "Durasi (hari)", cd["duration_days"]
             df = pd.DataFrame(
                 {
                     "Case ID": cd["case_id"],
@@ -244,6 +269,7 @@ class OverviewPage(QWidget):
                     "Mulai": cd["start_time"],
                     "Selesai": cd["end_time"],
                     unit_col: dur_vals,
+                    "Aktivitas Akhir": cd["last_activity"],
                 }
             )
             self._model.set_dataframe(df, float_decimals=dec)

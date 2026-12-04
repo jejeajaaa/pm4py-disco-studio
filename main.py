@@ -1,4 +1,4 @@
-"""Entry point for the BPIC17 Event Log Analyzer desktop application."""
+"""Entry point for the PM4Py Process Mining Studio desktop application (Tahap 1 & Tahap 2)."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def build_light_palette() -> QPalette:
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("BPIC17 Analyzer")
+    app.setApplicationName("PM4Py Process Mining Studio")
     app.setStyle("Fusion")
     font_family = resolve_font_family()
     app.setFont(get_app_font())

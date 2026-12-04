@@ -1,8 +1,8 @@
-"""Unified analysis orchestrator with caching, per-exercise re-run, and exploration support."""
+"""Unified general-purpose process mining & exercise analysis orchestrator."""
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 from core.analyzer_11_7 import (
     DEFAULT_ACCEPTED,
@@ -26,8 +26,12 @@ from core.analyzer_11_22 import (
     DEFAULT_SECOND_ACT,
     analyze_11_22,
 )
+from core.discovery import (
+    DEFAULT_SOUNDNESS_TIMEOUT_SEC,
+    run_discovery_and_evaluation,
+)
 from core.loader import CancelCheck, LoadCancelledError, ProgressCallback
-from core.models import AnalysisResult, EventLogData, OverviewStats
+from core.models import AnalysisResult, DiscoveryModelResult, EventLogData, OverviewStats
 from core.overview import compute_overview
 
 QUESTION_ORDER: list[str] = [
@@ -54,7 +58,7 @@ QUESTION_META: dict[str, dict[str, str]] = {
 
 
 def get_default_parameters(code: str) -> dict[str, Any]:
-    """Return canonical default parameters for each exercise."""
+    """Return canonical default parameters for each BPIC17 exercise."""
     if code == "11.7 C":
         return {"activity": DEFAULT_ACCEPTED}
     if code == "11.7 D":
@@ -76,32 +80,80 @@ def get_default_parameters(code: str) -> dict[str, Any]:
 
 
 class AnalysisEngine:
-    """Holds active EventLogData, overview stats, and cached exercise results."""
+    """Holds active EventLogData, general overview, discovery models, and exercise results."""
 
     def __init__(self) -> None:
         self.log: EventLogData | None = None
         self.overview: OverviewStats | None = None
         self.results: dict[str, AnalysisResult] = {}
+        self.active_discovery: DiscoveryModelResult | None = None
+        self.discovery_runs: dict[str, DiscoveryModelResult] = {}
 
     def set_log(
         self, log: EventLogData, precomputed_overview: OverviewStats | None = None
     ) -> OverviewStats:
-        """Bind a newly loaded log, clear prior results, and attach/compute overview."""
+        """Bind a newly loaded log, clear all prior exercise & discovery results, and compute overview."""
         self.log = log
         self.results.clear()
-        self.overview = precomputed_overview if precomputed_overview is not None else compute_overview(log)
+        self.active_discovery = None
+        self.discovery_runs.clear()
+        self.overview = (
+            precomputed_overview if precomputed_overview is not None else compute_overview(log)
+        )
         return self.overview
+
+    def clear_log(self) -> None:
+        """Unload active log and clear all derived results so stale data is never shown."""
+        self.log = None
+        self.overview = None
+        self.results.clear()
+        self.active_discovery = None
+        self.discovery_runs.clear()
 
     def clear_results(self) -> None:
         """Reset all computed exercise results without unloading the XES file."""
         self.results.clear()
+
+    def clear_active_discovery(self) -> None:
+        """Clear active discovery model (e.g., before/after a failed discovery run)."""
+        self.active_discovery = None
+
+    def run_discovery(
+        self,
+        algorithm_key: str,
+        noise_threshold: float = 0.0,
+        subset_max_cases: int | None = None,
+        soundness_timeout_sec: float = DEFAULT_SOUNDNESS_TIMEOUT_SEC,
+        progress_cb: ProgressCallback | None = None,
+        cancel_check: CancelCheck | None = None,
+    ) -> DiscoveryModelResult:
+        """Run Process Discovery + Soundness + 4 Quality Metrics on the active log."""
+        if self.log is None:
+            raise RuntimeError("Belum ada event log yang dimuat.")
+
+        # Clear active model first so a failure never leaves stale model appearing as new
+        self.active_discovery = None
+        res = run_discovery_and_evaluation(
+            log=self.log,
+            algorithm_key=algorithm_key,
+            noise_threshold=noise_threshold,
+            subset_max_cases=subset_max_cases,
+            soundness_timeout_sec=soundness_timeout_sec,
+            evaluate_metrics=True,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+        )
+        self.active_discovery = res
+        run_id = f"{res.algorithm_key}_{'sub' + str(res.evaluated_cases) if res.is_subset else 'full'}"
+        self.discovery_runs[run_id] = res
+        return res
 
     def run_question(
         self,
         code: str,
         params: dict[str, Any] | None = None,
     ) -> AnalysisResult:
-        """Run a single exercise analysis dynamically on the active log."""
+        """Run a single BPIC17 exercise analysis dynamically on the active log."""
         if self.log is None:
             raise RuntimeError("Belum ada event log yang dimuat.")
 
@@ -147,7 +199,7 @@ class AnalysisEngine:
         progress_cb: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> dict[str, AnalysisResult]:
-        """Run all 8 mandatory questions sequentially with default parameters."""
+        """Run all 8 mandatory BPIC17 questions sequentially with default parameters."""
         if self.log is None:
             raise RuntimeError("Belum ada event log yang dimuat.")
 

@@ -12,27 +12,30 @@ import PySide6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFrame, QGridLayout, QLabel, QVBoxLayout
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.0.0"
 
 
 class AboutDialog(QDialog):
-    """Dialog Tentang (syarat 7.1: tampilkan versi Python, PM4Py, dan dependency utama)."""
+    """Dialog Tentang: menampilkan versi Python, PM4Py, dan dependency utama untuk reproduktibilitas."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Tentang BPIC17 Analyzer")
-        self.setFixedWidth(480)
+        self.setWindowTitle("Tentang PM4Py Process Mining Studio")
+        self.setFixedWidth(500)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 24, 24, 20)
         lay.setSpacing(14)
 
-        title = QLabel("BPIC17 Event Log Analyzer")
+        title = QLabel("PM4Py Process Mining Studio")
         title.setProperty("role", "pageTitle")
         lay.addWidget(title)
 
         desc = QLabel(
-            "Analisis event log BPIC17 (Exercise 11.7 A–E, 11.15, 11.18, 11.22) dengan Python & PM4Py."
+            "Aplikasi desktop process mining general-purpose berbasis Python & PM4Py: "
+            "eksplorasi XES umum, Process Discovery (Alpha Miner & Inductive Miner), pemeriksaan "
+            "Soundness, evaluasi 4 dimensi kualitas model (Exercise 11.10 Sepsis), serta analisis "
+            "latihan BPIC17 (Tahap 1)."
         )
         desc.setWordWrap(True)
         desc.setProperty("role", "pageDesc")
@@ -72,7 +75,7 @@ class AboutDialog(QDialog):
         ec_lay.addLayout(grid)
         lay.addWidget(env_card)
 
-        team = QLabel("Proyek Tahap 1 — Process Mining (BPIC17)")
+        team = QLabel("Proyek Kelompok Process Mining — Tahap 1 & Tahap 2")
         team.setProperty("role", "muted")
         team.setWordWrap(True)
         lay.addWidget(team)

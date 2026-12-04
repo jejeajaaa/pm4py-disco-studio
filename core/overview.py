@@ -1,6 +1,8 @@
-"""F02: Event log overview and basic descriptive statistics."""
+"""F02 & F08: General-purpose event log overview, activity frequencies, variants, and durations."""
 
 from __future__ import annotations
+
+from collections import Counter
 
 import numpy as np
 import pandas as pd
@@ -10,7 +12,7 @@ from core.models import EventLogData, OverviewStats, format_int_id
 
 
 def compute_overview(log: EventLogData) -> OverviewStats:
-    """Compute overview metrics, activity frequencies, and case duration summary."""
+    """Compute general-purpose overview metrics, activity frequencies, top variants, and durations."""
     df = log.df
     cd = log.case_durations_df
 
@@ -64,6 +66,30 @@ def compute_overview(log: EventLogData) -> OverviewStats:
 
     activity_df = pd.DataFrame(rows)
 
+    # Compute trace variants summary (general-purpose insight across any XES log)
+    act_arr = df["concept:name"].astype(str).to_numpy()
+    variant_counter: Counter[tuple[str, ...]] = Counter()
+    for _cid, (s, e) in log.case_slices.items():
+        variant_counter[tuple(act_arr[s:e].tolist())] += 1
+
+    total_variants = len(variant_counter)
+    var_rows = []
+    for rank, (trace_tuple, cnt) in enumerate(variant_counter.most_common(200), start=1):
+        pct = (cnt / log.total_cases * 100.0) if log.total_cases > 0 else 0.0
+        preview = " → ".join(trace_tuple[:8])
+        if len(trace_tuple) > 8:
+            preview += f" → … (+{len(trace_tuple) - 8} event)"
+        var_rows.append(
+            {
+                "Varian": f"V{rank}",
+                "Case": int(cnt),
+                "% Case": round(pct, 2),
+                "Panjang Trace": len(trace_tuple),
+                "Alur Aktivitas": preview,
+            }
+        )
+    variant_df = pd.DataFrame(var_rows)
+
     start_time = df["time:timestamp"].min() if len(df) > 0 else None
     end_time = df["time:timestamp"].max() if len(df) > 0 else None
 
@@ -71,12 +97,16 @@ def compute_overview(log: EventLogData) -> OverviewStats:
         total_cases=log.total_cases,
         total_events=log.total_events,
         total_activities=len(act_freq_dict),
+        total_variants=total_variants,
         start_time=start_time,
         end_time=end_time,
         mean_duration_days=mean_sec / 86400.0,
         median_duration_days=median_sec / 86400.0,
         mean_duration_hours=mean_sec / 3600.0,
         median_duration_hours=median_sec / 3600.0,
+        mean_duration_minutes=mean_sec / 60.0,
+        median_duration_minutes=median_sec / 60.0,
         activity_df=activity_df,
+        variant_df=variant_df,
         case_durations_df=cd.copy(),
     )

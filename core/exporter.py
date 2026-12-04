@@ -1,4 +1,4 @@
-"""F07: CSV export with structured answer summary, case list, evidence, and metadata."""
+"""F07 & F12: CSV export for exercise answers, case evidence, and discovery model evaluations."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pandas as pd
 import pm4py
 
 from core.engine import QUESTION_ORDER
-from core.models import AnalysisResult, EventLogData
+from core.models import AnalysisResult, DiscoveryModelResult, EventLogData
 
 
 def _safe_slug(code: str) -> str:
@@ -52,12 +52,18 @@ def _write_csv_with_metadata(
 
 
 def _common_metadata(log: EventLogData) -> list[tuple[str, str]]:
+    mapping = log.validation.mapping
     return [
         ("File Log", log.file_name),
         ("Path File", log.file_path),
         ("Waktu Ekspor", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         ("Total Case pada Log", str(log.total_cases)),
         ("Total Event pada Log", str(log.total_events)),
+        ("Total Aktivitas pada Log", str(log.total_activities)),
+        (
+            "Pemetaan Atribut",
+            f"case={mapping.case_id_col}, activity={mapping.activity_col}, timestamp={mapping.timestamp_col}",
+        ),
         ("Aturan Urutan Event", log.ordering_policy),
         ("Versi Python", sys.version.split()[0]),
         ("Versi PM4Py", getattr(pm4py, "__version__", "unknown")),
@@ -171,6 +177,78 @@ def export_single_question_csv(
     return written
 
 
+def export_discovery_metrics_csv(
+    output_path: str,
+    log: EventLogData,
+    discovery_runs: dict[str, DiscoveryModelResult] | list[DiscoveryModelResult],
+) -> str:
+    """Export Process Discovery & Model Quality Evaluation results (Tahap 2) to CSV."""
+    items = (
+        list(discovery_runs.values())
+        if isinstance(discovery_runs, dict)
+        else list(discovery_runs)
+    )
+    rows = []
+    for r in items:
+        param_str = (
+            ", ".join(f"{k}={v}" for k, v in r.parameters.items())
+            if r.parameters
+            else "default"
+        )
+        snd_status = r.soundness.status if r.soundness else "N/A"
+        snd_diag = ""
+        if r.soundness:
+            if r.soundness.failure_reason:
+                snd_diag = r.soundness.failure_reason
+            elif r.soundness.diagnostics:
+                snd_diag = "; ".join(r.soundness.diagnostics)
+
+        def _fmt_metric(mv) -> str:
+            if mv is None:
+                return "N/A"
+            if mv.is_available and mv.value is not None:
+                return f"{mv.value:.6f}"
+            return f"N/A ({mv.failure_reason})" if mv.failure_reason else "N/A"
+
+        rows.append(
+            {
+                "Algoritma": r.algorithm_label,
+                "Fungsi PM4Py": r.pm4py_discovery_call,
+                "Parameter": param_str,
+                "Cakupan Data": r.subset_label,
+                "Case Dievaluasi": r.evaluated_cases,
+                "Event Dievaluasi": r.evaluated_events,
+                "Aktivitas Unik": r.evaluated_activities,
+                "Waktu Discovery (detik)": f"{r.discovery_seconds:.4f}",
+                "Waktu Evaluasi (detik)": f"{r.evaluation_seconds:.4f}",
+                "Jumlah Place": r.place_count,
+                "Jumlah Transisi": r.transition_count,
+                "Transisi Berlabel": r.visible_transition_count,
+                "Transisi Silent (tau)": r.silent_transition_count,
+                "Jumlah Arc": r.arc_count,
+                "Initial Marking": r.initial_marking_str,
+                "Final Marking": r.final_marking_str,
+                "Soundness": snd_status,
+                "Diagnostik Soundness": snd_diag,
+                "Fitness (log_fitness)": _fmt_metric(r.fitness),
+                "Precision": _fmt_metric(r.precision),
+                "Generalization": _fmt_metric(r.generalization),
+                "Simplicity": _fmt_metric(r.simplicity),
+                "Versi PM4Py": r.pm4py_version,
+                "Waktu Eksekusi": r.created_at,
+            }
+        )
+
+    df = pd.DataFrame(rows)
+    _write_csv_with_metadata(
+        output_path,
+        _common_metadata(log),
+        df,
+        table_heading="HASIL PROCESS DISCOVERY DAN EVALUASI KUALITAS MODEL",
+    )
+    return output_path
+
+
 def export_batch(
     output_dir: str,
     log: EventLogData,
@@ -178,12 +256,14 @@ def export_batch(
     export_summary: bool = True,
     export_cases: bool = True,
     export_evidence: bool = False,
+    discovery_runs: dict[str, DiscoveryModelResult] | None = None,
+    export_discovery: bool = False,
 ) -> list[str]:
     """Export selected CSV artifacts into output_dir and return list of created paths."""
     os.makedirs(output_dir, exist_ok=True)
     written: list[str] = []
 
-    if export_summary:
+    if export_summary and results:
         written.append(export_summary_csv(output_dir, log, results))
 
     for code in QUESTION_ORDER:
@@ -204,5 +284,9 @@ def export_batch(
                 table_heading="EVENT BUKTI",
             )
             written.append(p_ev)
+
+    if export_discovery and discovery_runs:
+        p_disc = os.path.join(output_dir, "evaluasi_model_discovery.csv")
+        written.append(export_discovery_metrics_csv(p_disc, log, discovery_runs))
 
     return written

@@ -10,9 +10,11 @@ __pycache__/
 PROMPT_REDESAIN_UI.md
 hasil_ekspor/
 
-# Large external datasets (keep tests/synthetic_edge_cases.xes tracked)
+# Large external datasets (keep tests/synthetic_edge_cases.xes and compact 198KB Sepsis .xes.gz tracked for teammates)
 *.xes.gz
+!Sepsis Cases - Event Log.xes.gz
 BPI Challenge*.xes
+Sepsis Cases*.xes
 
 # OS / IDE files
 .DS_Store

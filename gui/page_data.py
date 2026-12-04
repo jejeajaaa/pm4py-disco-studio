@@ -1,4 +1,4 @@
-"""F01: Data page — XES file import (dialog + drag-and-drop), validation checklist, error feedback."""
+"""F01 & F08: Data page — general-purpose XES import, attribute mapping, summary, and error handling."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pandas as pd
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -18,21 +19,20 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QTableView,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from core.models import EventLogData, format_float_id, format_int_id
+from core.models import AttributeMapping, EventLogData, format_float_id, format_int_id
 from gui.style import COLORS, MONO_FONT_FAMILY
 from gui.table_models import DataFrameTableModel, configure_fast_table
 
 
 def _format_size(num_bytes: int) -> str:
     if num_bytes >= 1024 * 1024:
-        return f"{format_float_id(num_bytes / (1024 * 1024), 1)} MB"
+        return f"{format_float_id(num_bytes / (1024 * 1024), 2)} MB"
     if num_bytes >= 1024:
         return f"{format_float_id(num_bytes / 1024, 1)} KB"
     return f"{num_bytes} B"
@@ -44,7 +44,7 @@ class AttributesDialog(QDialog):
     def __init__(self, log: EventLogData, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Daftar Atribut — {log.file_name}")
-        self.resize(620, 440)
+        self.resize(640, 450)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
@@ -79,9 +79,10 @@ class AttributesDialog(QDialog):
 
 
 class DataPage(QWidget):
-    """Halaman Data (F01): pilih/drop file XES, info muat, validasi atribut, pesan error."""
+    """Halaman Data (F01 & F08): pilih/drop berkas XES, ringkasan log, pemetaan atribut, dan pesan error."""
 
     file_selected = Signal(str)
+    remap_requested = Signal(object)  # AttributeMapping
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -109,7 +110,7 @@ class DataPage(QWidget):
         root.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         col = QWidget()
-        col.setMaximumWidth(920)
+        col.setMaximumWidth(940)
         col_layout = QVBoxLayout(col)
         col_layout.setContentsMargins(0, 0, 0, 0)
         col_layout.setSpacing(16)
@@ -118,11 +119,13 @@ class DataPage(QWidget):
         # Page header
         hdr_box = QVBoxLayout()
         hdr_box.setSpacing(4)
-        title = QLabel("Buka event log")
+        title = QLabel("Impor & Status Event Log (XES)")
         title.setProperty("role", "pageTitle")
         hdr_box.addWidget(title)
 
-        subtitle = QLabel("Pilih atau seret file .xes / .xes.gz.")
+        subtitle = QLabel(
+            "Pilih atau seret berkas event log standar .xes / .xes.gz (Sepsis Cases, BPIC17, atau event log XES lainnya)."
+        )
         subtitle.setProperty("role", "pageDesc")
         subtitle.setWordWrap(True)
         hdr_box.addWidget(subtitle)
@@ -136,17 +139,21 @@ class DataPage(QWidget):
         dz_lay.setContentsMargins(16, 16, 16, 16)
         dz_lay.setSpacing(12)
 
-        self.btn_choose = QPushButton("Pilih file…")
+        self.btn_choose = QPushButton("Pilih berkas XES…")
         self.btn_choose.setProperty("primary", "true")
         self.btn_choose.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_choose.clicked.connect(self._open_file_dialog)
         dz_lay.addWidget(self.btn_choose)
 
         self.btn_synthetic = QPushButton("Muat log sintetis uji")
-        self.btn_synthetic.setToolTip("Membuka tests/synthetic_edge_cases.xes untuk verifikasi edge cases")
+        self.btn_synthetic.setToolTip("Membuka tests/synthetic_edge_cases.xes untuk verifikasi cepat")
         self.btn_synthetic.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_synthetic.clicked.connect(self._load_synthetic)
         dz_lay.addWidget(self.btn_synthetic)
+
+        dz_hint = QLabel("atau seret berkas .xes / .xes.gz ke area ini")
+        dz_hint.setProperty("role", "muted")
+        dz_lay.addWidget(dz_hint)
         dz_lay.addStretch()
         col_layout.addWidget(self.drop_zone)
 
@@ -174,13 +181,13 @@ class DataPage(QWidget):
         self.error_box.setVisible(False)
         col_layout.addWidget(self.error_box)
 
-        # Info cards (hidden until a file is loaded)
+        # Info cards (hidden until a valid file is loaded)
         self.info_container = QWidget()
         info_lay = QVBoxLayout(self.info_container)
         info_lay.setContentsMargins(0, 0, 0, 0)
         info_lay.setSpacing(16)
 
-        # Card 1: File metadata
+        # Card 1: File & Event Log Summary (F08)
         meta_card = QFrame()
         meta_card.setProperty("card", "true")
         meta_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -188,19 +195,25 @@ class DataPage(QWidget):
         mc_lay.setContentsMargins(16, 16, 16, 16)
         mc_lay.setSpacing(10)
 
+        mc_hdr = QLabel("Ringkasan Berkas & Event Log")
+        mc_hdr.setProperty("role", "sectionTitle")
+        mc_lay.addWidget(mc_hdr)
+
         meta_grid = QGridLayout()
         meta_grid.setHorizontalSpacing(24)
-        meta_grid.setVerticalSpacing(8)
-        meta_grid.setColumnMinimumWidth(0, 140)
+        meta_grid.setVerticalSpacing(7)
+        meta_grid.setColumnMinimumWidth(0, 150)
 
         self._meta_labels: dict[str, QLabel] = {}
         for row_idx, (key, caption) in enumerate(
             [
-                ("file", "File"),
+                ("file", "Berkas"),
                 ("path", "Lokasi"),
-                ("load_time", "Dibaca dalam"),
+                ("load_time", "Waktu baca"),
                 ("cases", "Jumlah case"),
                 ("events", "Jumlah event"),
+                ("activities", "Jumlah aktivitas"),
+                ("variants", "Jumlah varian trace"),
             ]
         ):
             k_lbl = QLabel(caption)
@@ -214,7 +227,7 @@ class DataPage(QWidget):
         mc_lay.addLayout(meta_grid)
         info_lay.addWidget(meta_card)
 
-        # Card 2: Attribute validation
+        # Card 2: Attribute Mapping & Validation (F08)
         val_card = QFrame()
         val_card.setProperty("card", "true")
         val_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -222,9 +235,44 @@ class DataPage(QWidget):
         vc_lay.setContentsMargins(16, 16, 16, 16)
         vc_lay.setSpacing(12)
 
-        req_hdr = QLabel("Atribut wajib")
+        req_hdr_row = QHBoxLayout()
+        req_hdr = QLabel("Pemetaan Atribut Utama (Wajib)")
         req_hdr.setProperty("role", "sectionTitle")
-        vc_lay.addWidget(req_hdr)
+        self.btn_toggle_map = QPushButton("Ubah pemetaan kolom")
+        self.btn_toggle_map.setProperty("link", "true")
+        self.btn_toggle_map.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_map.clicked.connect(self._toggle_remap_panel)
+        req_hdr_row.addWidget(req_hdr)
+        req_hdr_row.addStretch()
+        req_hdr_row.addWidget(self.btn_toggle_map)
+        vc_lay.addLayout(req_hdr_row)
+
+        # Collapsible column remapping panel for general-purpose XES flexibility
+        self.remap_panel = QFrame()
+        self.remap_panel.setObjectName("paramPanel")
+        self.remap_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        rp_lay = QGridLayout(self.remap_panel)
+        rp_lay.setContentsMargins(12, 10, 12, 10)
+        rp_lay.setHorizontalSpacing(12)
+        rp_lay.setVerticalSpacing(8)
+
+        self.cmb_map_case = QComboBox()
+        self.cmb_map_act = QComboBox()
+        self.cmb_map_ts = QComboBox()
+        rp_lay.addWidget(QLabel("Kolom Case ID:"), 0, 0)
+        rp_lay.addWidget(self.cmb_map_case, 0, 1)
+        rp_lay.addWidget(QLabel("Kolom Activity:"), 0, 2)
+        rp_lay.addWidget(self.cmb_map_act, 0, 3)
+        rp_lay.addWidget(QLabel("Kolom Timestamp:"), 1, 0)
+        rp_lay.addWidget(self.cmb_map_ts, 1, 1)
+
+        btn_apply_map = QPushButton("Terapkan Pemetaan")
+        btn_apply_map.setProperty("primary", "true")
+        btn_apply_map.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply_map.clicked.connect(self._apply_remap)
+        rp_lay.addWidget(btn_apply_map, 1, 3, alignment=Qt.AlignmentFlag.AlignRight)
+        self.remap_panel.setVisible(False)
+        vc_lay.addWidget(self.remap_panel)
 
         req_list_lay = QVBoxLayout()
         req_list_lay.setSpacing(6)
@@ -241,14 +289,14 @@ class DataPage(QWidget):
         div_mid.setProperty("divider", "h")
         vc_lay.addWidget(div_mid)
 
-        opt_hdr = QLabel("Atribut pendukung")
+        opt_hdr = QLabel("Atribut Konteks & Organisasi (Opsional)")
         opt_hdr.setProperty("role", "sectionTitle")
         vc_lay.addWidget(opt_hdr)
 
         opt_list_lay = QVBoxLayout()
         opt_list_lay.setSpacing(6)
         self._opt_attr_labels: list[QLabel] = []
-        for _ in range(2):
+        for _ in range(3):
             ol = QLabel()
             ol.setWordWrap(True)
             ol.setTextFormat(Qt.TextFormat.RichText)
@@ -284,9 +332,16 @@ class DataPage(QWidget):
     def set_busy(self, busy: bool) -> None:
         self.btn_choose.setEnabled(not busy)
         self.btn_synthetic.setEnabled(not busy)
+        self.btn_toggle_map.setEnabled(not busy)
+
+    def clear_log(self) -> None:
+        self._log = None
+        self.remap_panel.setVisible(False)
+        self.info_container.setVisible(False)
 
     def show_error(self, message: str, detail: str = "") -> None:
-        self.lbl_error.setText(f"Gagal memuat event log: {message}")
+        self.clear_log()
+        self.lbl_error.setText(f"Gagal memuat berkas event log: {message}")
         self._error_detail_text = detail.strip()
         self.txt_error_detail.setPlainText(self._error_detail_text)
         self.txt_error_detail.setVisible(False)
@@ -302,58 +357,116 @@ class DataPage(QWidget):
         self.txt_error_detail.setVisible(vis)
         self.btn_toggle_detail.setText("Sembunyikan detail teknis" if vis else "Lihat detail teknis")
 
+    def _toggle_remap_panel(self) -> None:
+        if self._log is None:
+            return
+        vis = not self.remap_panel.isVisible()
+        if vis:
+            cols = [name for name, _dt, _nn in self._log.validation.all_attributes]
+            m = self._log.validation.mapping
+            for cmb, cur in (
+                (self.cmb_map_case, m.case_id_col),
+                (self.cmb_map_act, m.activity_col),
+                (self.cmb_map_ts, m.timestamp_col),
+            ):
+                cmb.clear()
+                cmb.addItems(cols)
+                idx = cmb.findText(cur)
+                if idx >= 0:
+                    cmb.setCurrentIndex(idx)
+        self.remap_panel.setVisible(vis)
+
+    def _apply_remap(self) -> None:
+        if self._log is None:
+            return
+        new_map = AttributeMapping(
+            case_id_col=self.cmb_map_case.currentText().strip(),
+            activity_col=self.cmb_map_act.currentText().strip(),
+            timestamp_col=self.cmb_map_ts.currentText().strip(),
+            resource_col=self._log.validation.mapping.resource_col,
+        )
+        self.remap_panel.setVisible(False)
+        self.remap_requested.emit(new_map)
+
     def set_log(self, log: EventLogData) -> None:
         self._log = log
         self.clear_error()
+        self.remap_panel.setVisible(False)
+
         self._meta_labels["file"].setText(
-            f"<b>{log.file_name}</b> &nbsp;<span style='color:{COLORS['text_secondary']}'>({_format_size(log.file_size_bytes)})</span>"
+            f"<b>{log.file_name}</b> &nbsp;<span style='color:{COLORS['text_secondary']}'>"
+            f"({_format_size(log.file_size_bytes)})</span>"
         )
         self._meta_labels["path"].setText(log.file_path)
         self._meta_labels["load_time"].setText(f"{format_float_id(log.load_seconds, 2)} detik")
         self._meta_labels["cases"].setText(format_int_id(log.total_cases))
         self._meta_labels["events"].setText(format_int_id(log.total_events))
+        self._meta_labels["activities"].setText(format_int_id(log.total_activities))
+        self._meta_labels["variants"].setText(format_int_id(log.total_variants))
 
         v = log.validation
+        m = v.mapping
         ok_mark = f"<span style='color:{COLORS['success']};font-weight:600'>✓</span>"
         no_mark = f"<span style='color:{COLORS['danger']};font-weight:600'>✕</span>"
+        info_mark = f"<span style='color:{COLORS['text_muted']};font-weight:600'>•</span>"
         mono = f"font-family:'{MONO_FONT_FAMILY}',Consolas,monospace;font-size:12px;"
+        sec = f"color:{COLORS['text_secondary']};font-size:12px;"
+
+        def _fmt_mapped(label_role: str, src_col: str, canonical: str, ok: bool) -> str:
+            arrow = f" → {canonical}" if src_col != canonical else ""
+            return (
+                f"{ok_mark if ok else no_mark}&nbsp; <b>{label_role}:</b> "
+                f"<span style='{mono}'>{src_col}{arrow}</span>"
+            )
 
         req_lines = [
-            f"{ok_mark if v.has_case_id else no_mark}&nbsp; <span style='{mono}'>case:concept:name</span>",
-            f"{ok_mark if v.has_activity else no_mark}&nbsp; <span style='{mono}'>concept:name</span>",
-            f"{ok_mark if v.has_timestamp else no_mark}&nbsp; <span style='{mono}'>time:timestamp</span>",
+            _fmt_mapped("Case ID", m.case_id_col, "case:concept:name", v.has_case_id),
+            _fmt_mapped("Activity", m.activity_col, "concept:name", v.has_activity),
+            _fmt_mapped("Timestamp", m.timestamp_col, "time:timestamp", v.has_timestamp),
         ]
-        for lbl, html in zip(self._req_attr_labels, req_lines):
-            lbl.setText(html)
+        for lbl, html_txt in zip(self._req_attr_labels, req_lines):
+            lbl.setText(html_txt)
 
         if v.has_lifecycle:
-            lc_str = ", ".join(v.lifecycle_values) if v.lifecycle_values else "(tidak ada nilai)"
+            lc_str = ", ".join(v.lifecycle_values) if v.lifecycle_values else "(kosong)"
             lc_line = (
                 f"{ok_mark}&nbsp; <span style='{mono}'>lifecycle:transition</span> "
-                f"<span style='color:{COLORS['text_secondary']};font-size:12px'>— {lc_str}</span>"
+                f"<span style='{sec}'>— {lc_str}</span>"
             )
         else:
             lc_line = (
-                f"{no_mark}&nbsp; <span style='{mono}'>lifecycle:transition</span> "
-                f"<span style='color:{COLORS['text_secondary']};font-size:12px'>— tidak tersedia</span>"
+                f"{info_mark}&nbsp; <span style='{mono}'>lifecycle:transition</span> "
+                f"<span style='{sec}'>— tidak tersedia pada berkas ini</span>"
             )
 
         if v.has_resource:
             res_extra = f"{format_int_id(v.resource_count)} resource unik"
             if v.missing_resource_events > 0:
-                res_extra += f", {format_int_id(v.missing_resource_events)} event tanpa resource"
+                res_extra += f" ({format_int_id(v.missing_resource_events)} event kosong)"
             res_line = (
                 f"{ok_mark}&nbsp; <span style='{mono}'>org:resource</span> "
-                f"<span style='color:{COLORS['text_secondary']};font-size:12px'>— {res_extra}</span>"
+                f"<span style='{sec}'>— {res_extra}</span>"
             )
         else:
             res_line = (
-                f"{no_mark}&nbsp; <span style='{mono}'>org:resource</span> "
-                f"<span style='color:{COLORS['text_secondary']};font-size:12px'>— tidak tersedia</span>"
+                f"{info_mark}&nbsp; <span style='{mono}'>org:resource</span> "
+                f"<span style='{sec}'>— tidak tersedia</span>"
+            )
+
+        if v.has_group:
+            grp_line = (
+                f"{ok_mark}&nbsp; <span style='{mono}'>org:group</span> "
+                f"<span style='{sec}'>— {format_int_id(v.group_count)} grup/departemen unik</span>"
+            )
+        else:
+            grp_line = (
+                f"{info_mark}&nbsp; <span style='{mono}'>org:group</span> "
+                f"<span style='{sec}'>— tidak tersedia</span>"
             )
 
         self._opt_attr_labels[0].setText(lc_line)
         self._opt_attr_labels[1].setText(res_line)
+        self._opt_attr_labels[2].setText(grp_line)
 
         if v.warnings:
             self.lbl_warnings.setText("\n".join(v.warnings))

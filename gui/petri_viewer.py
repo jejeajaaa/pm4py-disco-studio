@@ -64,8 +64,8 @@ def _build_edge_qpath(e: PetriEdgeLayout) -> QPainterPath:
             p_next = pts[i + 1]
             d1 = math.hypot(p_cur[0] - p_prev[0], p_cur[1] - p_prev[1])
             d2 = math.hypot(p_next[0] - p_cur[0], p_next[1] - p_cur[1])
-            r = min(10.0, 0.35 * d1, 0.35 * d2)
-            if r < 1.5:
+            r = min(5.5, 0.35 * d1, 0.35 * d2)
+            if r < 1.2:
                 path.lineTo(QPointF(p_cur[0], p_cur[1]))
             else:
                 q1x = p_cur[0] - r * (p_cur[0] - p_prev[0]) / d1

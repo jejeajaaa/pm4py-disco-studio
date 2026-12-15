@@ -1,4 +1,4 @@
-"""F10: Classic Textbook Standard Petri Net Layout (True-DAG Sugiyama + Straight-Line Routing), SVG & PNG Exporter."""
+"""F10: Classic Textbook Petri Net Layout (Flat-Backbone Alignment + Straight/Orthogonal Routing), SVG & PNG Exporter."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ class PetriNodeLayout:
 
 @dataclass
 class PetriEdgeLayout:
-    """Routed straight-line / filleted-polyline arc between a place and a transition."""
+    """Routed straight-line or crisp orthogonal polyline arc between a place and a transition."""
 
     source_id: str
     target_id: str
@@ -114,7 +114,7 @@ def _disco_transition_colors(heat: float, is_isolated: bool) -> tuple[str, str, 
 
 
 def _compute_arrowhead(
-    tip: Point2D, tail: Point2D, length: float = 9.0, half_w: float = 3.6
+    tip: Point2D, tail: Point2D, length: float = 9.0, half_w: float = 3.5
 ) -> list[Point2D]:
     """Compute crisp textbook triangular arrowhead aligned exactly to the arrival vector."""
     dx = tip[0] - tail[0]
@@ -142,29 +142,89 @@ def _cubic_point(seg: CubicSegment, t: float) -> Point2D:
     return (x, y)
 
 
-def _prune_collinear(pts: list[Point2D], eps: float = 0.75) -> list[Point2D]:
-    """Remove redundant intermediate waypoints that lie on a straight line."""
+def _prune_collinear(pts: list[Point2D], eps: float = 0.6) -> list[Point2D]:
+    """Remove duplicate or collinear intermediate waypoints."""
     if len(pts) <= 2:
         return list(pts)
-    out = [pts[0]]
-    for i in range(1, len(pts) - 1):
+    dedup = [pts[0]]
+    for pt in pts[1:]:
+        if math.hypot(pt[0] - dedup[-1][0], pt[1] - dedup[-1][1]) >= 0.5:
+            dedup.append(pt)
+    if len(dedup) <= 2:
+        return dedup
+    out = [dedup[0]]
+    for i in range(1, len(dedup) - 1):
         ax, ay = out[-1]
-        bx, by = pts[i]
-        cx, cy = pts[i + 1]
-        v1x, v1y = bx - ax, by - ay
-        v2x, v2y = cx - bx, cy - by
-        l1 = math.hypot(v1x, v1y)
-        l2 = math.hypot(v2x, v2y)
-        if l1 < 1e-3 or l2 < 1e-3:
-            continue
-        # Perpendicular deviation of B from AC
-        cross = abs(v1x * (cy - ay) - v1y * (cx - ax))
+        bx, by = dedup[i]
+        cx, cy = dedup[i + 1]
         base = math.hypot(cx - ax, cy - ay)
-        if base > 1e-3 and (cross / base) <= eps:
-            continue
-        out.append(pts[i])
-    out.append(pts[-1])
+        if base > 1e-3:
+            cross = abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
+            if (cross / base) <= eps:
+                continue
+        out.append(dedup[i])
+    out.append(dedup[-1])
     return out
+
+
+def _segment_intersects_rect(
+    p0: Point2D, p1: Point2D, rx0: float, ry0: float, rx1: float, ry1: float
+) -> bool:
+    """Liang-Barsky exact segment-AABB intersection test."""
+    x0, y0 = p0
+    dx = p1[0] - x0
+    dy = p1[1] - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x0 - rx0),
+        (dx, rx1 - x0),
+        (-dy, y0 - ry0),
+        (dy, ry1 - y0),
+    ):
+        if abs(p) < 1e-9:
+            if q < 0:
+                return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _line_of_sight_clear(
+    p0: Point2D,
+    p1: Point2D,
+    src_id: str,
+    dst_id: str,
+    positioned_nodes: dict[str, PetriNodeLayout],
+    pad: float = 12.0,
+) -> bool:
+    """Return True iff the direct straight line p0->p1 clears every other real node by >= pad."""
+    min_x = min(p0[0], p1[0]) - pad
+    max_x = max(p0[0], p1[0]) + pad
+    min_y = min(p0[1], p1[1]) - pad
+    max_y = max(p0[1], p1[1]) + pad
+    for nid, n in positioned_nodes.items():
+        if nid == src_id or nid == dst_id or n.is_isolated:
+            continue
+        hw = n.width / 2.0 + pad
+        hh = n.height / 2.0 + pad
+        extra_bot = 26.0 if (n.kind == "place" and (n.initial_tokens > 0 or n.final_tokens > 0)) else 0.0
+        rx0, rx1 = n.x - hw, n.x + hw
+        ry0, ry1 = n.y - hh, n.y + hh + extra_bot
+        if rx1 < min_x or rx0 > max_x or ry1 < min_y or ry0 > max_y:
+            continue
+        if _segment_intersects_rect(p0, p1, rx0, ry0, rx1, ry1):
+            return False
+    return True
 
 
 def _tarjan_sccs(nodes: list[str], adj_out: dict[str, list[str]]) -> list[list[str]]:
@@ -423,16 +483,42 @@ def _remove_cycles_petri(
     return dag_out, dag_in, reversed_edges, redo_loop_trans
 
 
+def _identify_bypass_skips(
+    connected_ids: list[str],
+    node_specs: dict[str, dict[str, Any]],
+    dag_out: dict[str, list[str]],
+    dag_in: dict[str, list[str]],
+    redo_loop_trans: set[str],
+) -> set[str]:
+    """Identify true silent skip/bypass transitions (1-in/1-out silent tau bypassing a parallel path)."""
+    bypass_skips: set[str] = set()
+    conn_set = set(connected_ids)
+    for nid in connected_ids:
+        if (
+            node_specs[nid]["kind"] == "silent"
+            and nid not in redo_loop_trans
+            and len(dag_in[nid]) == 1
+            and len(dag_out[nid]) == 1
+        ):
+            p_in = dag_in[nid][0]
+            p_out = dag_out[nid][0]
+            # True bypass iff p_out is ALSO reachable from p_in via another path (e.g. the activity!)
+            if _is_reachable(p_in, p_out, conn_set, dag_out, {(p_in, nid), (nid, p_out)}):
+                bypass_skips.add(nid)
+    return bypass_skips
+
+
 def _assign_bipartite_layers(
     connected_ids: list[str],
     node_specs: dict[str, dict[str, Any]],
     dag_out: dict[str, list[str]],
     dag_in: dict[str, list[str]],
     redo_loop_trans: set[str],
-) -> tuple[dict[str, int], int]:
+    bypass_skips: set[str],
+) -> tuple[dict[str, int], int, set[str]]:
     """Assign strictly bipartite (Place=even, Transition=odd) minimum-span layers."""
     if not connected_ids:
-        return {}, 0
+        return {}, 0, set()
 
     is_bipartite = all(
         (node_specs[u]["kind"] == "place") != (node_specs[v]["kind"] == "place")
@@ -449,6 +535,16 @@ def _assign_bipartite_layers(
         n
         for n in connected_ids
         if node_specs[n]["final_tokens"] > 0 and len(dag_out[n]) == 0
+    }
+
+    # Direct Start -> T -> End shortcuts (connected ONLY to IM and FM)
+    direct_im_fm = {
+        n
+        for n in connected_ids
+        if len(dag_in[n]) == 1
+        and dag_in[n][0] in im_ids
+        and len(dag_out[n]) == 1
+        and dag_out[n][0] in fm_sink_ids
     }
 
     in_deg = {n: len(dag_in[n]) for n in connected_ids}
@@ -501,13 +597,7 @@ def _assign_bipartite_layers(
                 v -= 1
         return v
 
-    centered_silents = {
-        n
-        for n in connected_ids
-        if node_specs[n]["kind"] == "silent"
-        and len(dag_in[n]) == 1
-        and len(dag_out[n]) == 1
-    }
+    centered_nodes = redo_loop_trans | bypass_skips | direct_im_fm
 
     for _pass in range(12):
         changed = False
@@ -529,7 +619,7 @@ def _assign_bipartite_layers(
             if lo > hi:
                 continue
 
-            if n in centered_silents:
+            if n in centered_nodes and len(dag_in[n]) == 1 and len(dag_out[n]) == 1:
                 pred_l = layer[dag_in[n][0]]
                 succ_l = layer[dag_out[n][0]]
                 target = _snap_parity((pred_l + succ_l) // 2, p_n, lo, hi)
@@ -561,7 +651,7 @@ def _assign_bipartite_layers(
     remap = {old_l: new_l for new_l, old_l in enumerate(used_layers)}
     for n in connected_ids:
         layer[n] = remap[layer[n]]
-    return layer, max(remap.values(), default=0)
+    return layer, max(remap.values(), default=0), direct_im_fm
 
 
 def _count_layer_pair_crossings(
@@ -617,7 +707,8 @@ def _minimize_crossings(
     exp_in: dict[str, list[str]],
     node_specs: dict[str, dict[str, Any]],
     redo_loop_trans: set[str],
-    skip_trans: set[str],
+    bypass_skips: set[str],
+    direct_im_fm: set[str],
 ) -> list[list[str]]:
     """Run multi-seed barycenter + exact adjacent-transposition crossing minimization."""
     num_layers = len(layers_init)
@@ -657,10 +748,12 @@ def _minimize_crossings(
         return res
 
     def _role_bias(n: str) -> int:
-        if n in skip_trans:
+        if n in bypass_skips:
             return -1
         if n in redo_loop_trans:
             return 1
+        if n in direct_im_fm:
+            return 2
         return 0
 
     def _build_dfs_seed(reverse: bool) -> list[list[str]]:
@@ -675,9 +768,9 @@ def _minimize_crossings(
             order_layers[node_layer[u]].append(u)
             nbrs = list(adj.get(u, []))
             if not reverse:
-                nbrs.sort(key=lambda v: (_merge_sig(v)[0], _merge_sig(v)[1], _role_bias(v), v))
+                nbrs.sort(key=lambda v: (_role_bias(v) == 2, _merge_sig(v)[0], _merge_sig(v)[1], _role_bias(v), v))
             else:
-                nbrs.sort(key=lambda v: (_role_bias(v), node_layer.get(v, 0), v))
+                nbrs.sort(key=lambda v: (_role_bias(v) == 2, _role_bias(v), node_layer.get(v, 0), v))
             for v in nbrs:
                 _visit(v)
 
@@ -685,7 +778,7 @@ def _minimize_crossings(
         for l_idx in layer_seq:
             seeds = sorted(
                 layers_init[l_idx],
-                key=lambda n: (_role_bias(n), _merge_sig(n)[0], _merge_sig(n)[1], n),
+                key=lambda n: (_role_bias(n) == 2, _role_bias(n), _merge_sig(n)[0], _merge_sig(n)[1], n),
             )
             for s in seeds:
                 _visit(s)
@@ -815,9 +908,9 @@ def _pair_sep(a: str, b: str, item_heights: dict[str, float], is_dummy: dict[str
     if da and db:
         gap = 14.0
     elif da or db:
-        gap = 20.0
+        gap = 18.0
     else:
-        gap = 28.0
+        gap = 26.0
     return item_heights[a] / 2.0 + item_heights[b] / 2.0 + gap
 
 
@@ -828,8 +921,10 @@ def _compute_vertical_coords(
     item_heights: dict[str, float],
     is_dummy: dict[str, bool],
     arc_chains: dict[int, list[str]],
+    subordinate_nodes: set[str],
+    node_specs: dict[str, dict[str, Any]],
 ) -> dict[str, float]:
-    """Assign non-overlapping Y coordinates + straighten multi-layer dummy tracks into flat horizontal rails."""
+    """Assign Y coordinates with FLAT HORIZONTAL BACKBONE locking and ruler-straight bypass rails."""
     num_layers = len(exp_layers)
     y_pos: dict[str, float] = {}
 
@@ -844,13 +939,61 @@ def _compute_vertical_coords(
             cur += sep
             y_pos[col[i + 1]] = cur
 
-    for sweep in range(20):
+    # Asymmetric edge-pull weight with STRICT 1-to-1 RIGID HORIZONTAL BEAM locking:
+    # - A link (u, v) gets rigid lock weight (30.0) ONLY when BOTH u (main_out==1) and v (main_in==1)
+    #   form a 1-to-1 sequential chain! Multi-input joins (e.g. tauJoin) and multi-output splits (e.g. tau_1)
+    #   exert light pull (0.6) so they NEVER bend a sequential lane into a diagonal staircase!
+    # - Subordinate detour nodes (redo-loop tau, skip bypass tau) exert near-zero pull (0.04) on main nodes
+    #   while still hugging tightly (4.0) to their own host places.
+    main_out_deg: dict[str, int] = {}
+    main_in_deg: dict[str, int] = {}
+    for col in exp_layers:
+        for nid in col:
+            main_out_deg[nid] = sum(1 for c in exp_out.get(nid, []) if c not in subordinate_nodes)
+            main_in_deg[nid] = sum(1 for p in exp_in.get(nid, []) if p not in subordinate_nodes)
+
+    def _pull_weight(node: str, nbr: str, nbr_is_pred: bool) -> float:
+        n_dum = is_dummy.get(node, False)
+        p_dum = is_dummy.get(nbr, False)
+        n_sub = node in subordinate_nodes
+        p_sub = nbr in subordinate_nodes
+
+        if n_dum and p_dum:
+            return 18.0
+        if n_dum and not p_dum:
+            # Dummy rail leaving a 1-exit node locks flat to its source; entering a multi-join is light
+            if nbr_is_pred:
+                return 16.0 if (not p_sub and len(exp_out.get(nbr, [])) <= 2) else 1.5
+            return 1.0 if len(exp_in.get(nbr, [])) >= 2 else 12.0
+        if not n_dum and p_dum:
+            return 0.25 if not n_sub else 4.0
+        if not n_sub and p_sub:
+            return 0.04
+        if n_sub and not p_sub:
+            return 4.0
+        # Both are real main-flow nodes:
+        u_id, v_id = (nbr, node) if nbr_is_pred else (node, nbr)
+        u_single = main_out_deg.get(u_id, 0) <= 1
+        v_single = main_in_deg.get(v_id, 0) <= 1
+        if u_single and v_single:
+            return 32.0  # Rigid 1-to-1 horizontal beam!
+        # Multi-split or multi-join node centers symmetrically on its branches,
+        # while the branches themselves stay flat rather than tilting toward the split/join!
+        if nbr_is_pred and not u_single and v_single:
+            return 0.6  # Branch node should not be bent by multi-output split
+        if not nbr_is_pred and u_single and not v_single:
+            return 0.6  # Branch node should not be bent by multi-input join
+        return 4.0  # Split/join node itself centers cleanly across its branches
+
+    for sweep in range(30):
         if sweep % 2 == 0:
             l_range = range(1, num_layers)
             nbr_map = exp_in
+            is_pred = True
         else:
             l_range = range(num_layers - 2, -1, -1)
             nbr_map = exp_out
+            is_pred = False
 
         for l_idx in l_range:
             col = exp_layers[l_idx]
@@ -864,27 +1007,22 @@ def _compute_vertical_coords(
                     t_sum = 0.0
                     w_sum = 0.0
                     for p in nbrs:
-                        if is_dummy.get(n, False) and is_dummy.get(p, False):
-                            ew = 8.0
-                        elif len(nbrs) == 1:
-                            ew = 3.0
-                        else:
-                            ew = 1.0
+                        ew = _pull_weight(n, p, is_pred)
                         t_sum += ew * y_pos[p]
                         w_sum += ew
                     targets.append(t_sum / w_sum)
-                    weights.append(min(10.0, w_sum))
+                    weights.append(min(36.0, w_sum))
                 else:
                     targets.append(y_pos[n])
-                    weights.append(0.4)
+                    weights.append(0.3)
 
             seps = [_pair_sep(col[i], col[i + 1], item_heights, is_dummy) for i in range(len(col) - 1)]
             placed = _pav_place_column(targets, weights, seps)
             for n, ny in zip(col, placed):
                 y_pos[n] = ny
 
-    # Balanced centering pass using BOTH left and right neighbors simultaneously
-    for _ in range(5):
+    # Final two-sided balanced alignment pass (locks 1-to-1 beams dead-flat & centers forks/joins)
+    for _ in range(10):
         for l_idx in range(num_layers):
             col = exp_layers[l_idx]
             if not col:
@@ -892,67 +1030,132 @@ def _compute_vertical_coords(
             targets = []
             weights = []
             for n in col:
-                nbrs = [p for p in (exp_in.get(n, []) + exp_out.get(n, [])) if p in y_pos]
-                if nbrs:
-                    t_sum = 0.0
-                    w_sum = 0.0
-                    for p in nbrs:
-                        ew = 6.0 if (is_dummy.get(n, False) and is_dummy.get(p, False)) else 1.5
-                        t_sum += ew * y_pos[p]
-                        w_sum += ew
+                in_nbrs = [p for p in exp_in.get(n, []) if p in y_pos]
+                out_nbrs = [p for p in exp_out.get(n, []) if p in y_pos]
+                t_sum = 0.0
+                w_sum = 0.0
+                for p in in_nbrs:
+                    ew = _pull_weight(n, p, True)
+                    t_sum += ew * y_pos[p]
+                    w_sum += ew
+                for p in out_nbrs:
+                    ew = _pull_weight(n, p, False)
+                    t_sum += ew * y_pos[p]
+                    w_sum += ew
+                if w_sum > 0:
                     targets.append(t_sum / w_sum)
-                    weights.append(w_sum)
+                    weights.append(min(36.0, w_sum))
                 else:
                     targets.append(y_pos[n])
-                    weights.append(0.5)
+                    weights.append(0.4)
             seps = [_pair_sep(col[i], col[i + 1], item_heights, is_dummy) for i in range(len(col) - 1)]
             placed = _pav_place_column(targets, weights, seps)
             for n, ny in zip(col, placed):
                 y_pos[n] = ny
 
-    # Phase 4B: Collinear horizontal straightening of dummy routing tracks!
-    # Snaps multi-column bypass arcs into ruler-straight horizontal lines whenever feasible.
+    # Phase 4B: Rigid 1-to-1 chain flat-horizontal snapping!
+    # Snaps maximal sequential main-flow chains (e.g. ER Triage -> ... -> Admission IC -> p_42,
+    # Leucocytes lane, CRP lane, etc.) onto ONE exact flat horizontal Y whenever collision-free!
     loc_in_col: dict[str, tuple[int, int]] = {}
     for l_idx, col in enumerate(exp_layers):
         for pos_i, nid in enumerate(col):
             loc_in_col[nid] = (l_idx, pos_i)
 
-    def _corridor_bounds(did: str) -> tuple[float, float]:
-        l_idx, pos_i = loc_in_col[did]
+    def _corridor_bounds(nid: str) -> tuple[float, float]:
+        l_idx, pos_i = loc_in_col[nid]
         col = exp_layers[l_idx]
         lo = -1e9
         hi = 1e9
         if pos_i > 0:
             prev_n = col[pos_i - 1]
-            lo = y_pos[prev_n] + _pair_sep(prev_n, did, item_heights, is_dummy)
+            lo = y_pos[prev_n] + _pair_sep(prev_n, nid, item_heights, is_dummy)
         if pos_i + 1 < len(col):
             next_n = col[pos_i + 1]
-            hi = y_pos[next_n] - _pair_sep(did, next_n, item_heights, is_dummy)
+            hi = y_pos[next_n] - _pair_sep(nid, next_n, item_heights, is_dummy)
         return lo, hi
 
+    # Build maximal 1-to-1 main-flow chains of real non-subordinate nodes
+    rigid_next: dict[str, str] = {}
+    rigid_prev: dict[str, str] = {}
+    for col in exp_layers:
+        for u in col:
+            if is_dummy.get(u, False) or u in subordinate_nodes:
+                continue
+            if main_out_deg.get(u, 0) != 1:
+                continue
+            main_children = [c for c in exp_out.get(u, []) if c not in subordinate_nodes]
+            if len(main_children) == 1:
+                v = main_children[0]
+                if not is_dummy.get(v, False) and main_in_deg.get(v, 0) == 1:
+                    rigid_next[u] = v
+                    rigid_prev[v] = u
+
+    rigid_chains: list[list[str]] = []
+    for u in rigid_next:
+        if u not in rigid_prev:
+            ch = [u]
+            cur = u
+            while cur in rigid_next:
+                cur = rigid_next[cur]
+                ch.append(cur)
+            if len(ch) >= 2:
+                rigid_chains.append(ch)
+
     long_chains = [ch for ch in arc_chains.values() if len(ch) >= 3]
-    for _straight_pass in range(3):
+    for _beam_pass in range(6):
+        # 1. Straighten multi-column bypass dummy rails first (opens clear ceiling/floor corridors!)
         for ch in long_chains:
             dummies = ch[1:-1]
-            u_y = y_pos[ch[0]]
-            v_y = y_pos[ch[-1]]
+            u_id, v_id = ch[0], ch[-1]
+            u_y, v_y = y_pos[u_id], y_pos[v_id]
             bounds = [_corridor_bounds(d) for d in dummies]
             c_lo = max(b[0] for b in bounds)
             c_hi = min(b[1] for b in bounds)
             if c_lo <= c_hi:
-                # Entire bypass fits on ONE exact flat horizontal line!
-                ideal = 0.5 * (u_y + v_y)
-                y_flat = max(c_lo, min(c_hi, ideal))
+                if c_lo <= u_y <= c_hi:
+                    y_flat = u_y
+                elif c_lo <= v_y <= c_hi:
+                    y_flat = v_y
+                else:
+                    pref = u_y if len(exp_out.get(u_id, [])) <= len(exp_in.get(v_id, [])) else v_y
+                    y_flat = max(c_lo, min(c_hi, pref))
                 for d in dummies:
                     y_pos[d] = y_flat
             else:
-                # Local tension smoothing inside each column's collision-free corridor
                 for idx_d, d in enumerate(dummies):
                     prev_y = y_pos[ch[idx_d]]
                     next_y = y_pos[ch[idx_d + 2]]
                     lo, hi = _corridor_bounds(d)
                     if lo <= hi:
                         y_pos[d] = max(lo, min(hi, 0.5 * (prev_y + next_y)))
+
+        # 2. Snap rigid 1-to-1 main-flow chains onto ONE exact flat horizontal beam!
+        for ch in rigid_chains:
+            bounds = [_corridor_bounds(n) for n in ch]
+            c_lo = max(b[0] for b in bounds)
+            c_hi = min(b[1] for b in bounds)
+            if c_lo <= c_hi:
+                y_flat = max(c_lo, min(c_hi, y_pos[ch[0]]))
+                for n in ch:
+                    y_pos[n] = y_flat
+            else:
+                cur_target = y_pos[ch[0]]
+                for n in ch[1:]:
+                    lo, hi = _corridor_bounds(n)
+                    if lo <= hi:
+                        y_pos[n] = max(lo, min(hi, cur_target))
+                        cur_target = y_pos[n]
+
+        # 3. Re-hug subordinate skip/redo tau tightly to their newly flattened host places!
+        for sub_n in subordinate_nodes:
+            if is_dummy.get(sub_n, False) or sub_n not in loc_in_col:
+                continue
+            nbrs = [p for p in (exp_in.get(sub_n, []) + exp_out.get(sub_n, [])) if p in y_pos and not is_dummy.get(p, False)]
+            if nbrs:
+                lo, hi = _corridor_bounds(sub_n)
+                if lo <= hi:
+                    avg_y = sum(y_pos[p] for p in nbrs) / len(nbrs)
+                    y_pos[sub_n] = max(lo, min(hi, avg_y))
 
     return y_pos
 
@@ -968,34 +1171,31 @@ def _radial_or_spread_ports(
     if cnt == 0:
         return out
 
-    # Sort by partner Y so ports never cross at the node boundary
     ordered = sorted(entries, key=lambda item: (item[1], item[2]))
 
     if node.kind == "place":
         r = node.width / 2.0
         if cnt <= 4:
-            # Radial textbook geometry: aim straight along vector toward partner, separating near-duplicates
             raw_angles: list[float] = []
             for px, py, _e_idx, _is_src in ordered:
                 dx = px - node.x
                 dy = py - node.y
-                # Angle relative to horizontal outward normal on this side
                 if side == "right":
                     ang = math.atan2(dy, max(12.0, dx))
                 else:
                     ang = math.atan2(dy, max(12.0, -dx))
-                ang = max(-math.radians(74.0), min(math.radians(74.0), ang))
+                ang = max(-math.radians(72.0), min(math.radians(58.0 if (node.initial_tokens > 0 or node.final_tokens > 0) else 72.0), ang))
                 raw_angles.append(ang)
 
-            # Enforce minimum 13 deg separation between adjacent ports on the same circle side
             min_sep = math.radians(13.0)
             adj = list(raw_angles)
+            max_bot_rad = math.radians(58.0 if (node.initial_tokens > 0 or node.final_tokens > 0) else 74.0)
             for _ in range(4):
                 for i in range(len(adj) - 1):
                     if adj[i + 1] - adj[i] < min_sep:
                         mid = 0.5 * (adj[i] + adj[i + 1])
-                        adj[i] = max(-math.radians(76.0), mid - min_sep / 2.0)
-                        adj[i + 1] = min(math.radians(76.0), mid + min_sep / 2.0)
+                        adj[i] = max(-math.radians(74.0), mid - min_sep / 2.0)
+                        adj[i + 1] = min(max_bot_rad, mid + min_sep / 2.0)
 
             for ang, (_px, _py, e_idx, is_src) in zip(adj, ordered):
                 if side == "right":
@@ -1004,10 +1204,9 @@ def _radial_or_spread_ports(
                     pt = (node.x - r * math.cos(ang), node.y + r * math.sin(ang))
                 out[(e_idx, is_src)] = pt
         else:
-            # Many arcs (e.g. 14 into End): smooth symmetrical fan; keep bottom clear of Start/End text label
             has_label_below = node.initial_tokens > 0 or node.final_tokens > 0
             top_ang = -math.radians(min(74.0, 11.5 * (cnt - 1)))
-            bot_ang = math.radians(min(56.0 if has_label_below else 74.0, 11.5 * (cnt - 1)))
+            bot_ang = math.radians(min(54.0 if has_label_below else 74.0, 11.5 * (cnt - 1)))
             for i, (_px, _py, e_idx, is_src) in enumerate(ordered):
                 t = i / (cnt - 1)
                 ang = top_ang + t * (bot_ang - top_ang)
@@ -1018,10 +1217,9 @@ def _radial_or_spread_ports(
                 out[(e_idx, is_src)] = pt
         return out
 
-    # Sharp textbook rectangle (Transition / Silent τ)
     hw = node.width / 2.0
     hh = node.height / 2.0
-    max_span = min(hh * 0.68, 8.0 * max(1, cnt - 1))
+    max_span = min(hh * 0.72, 7.5 * max(1, cnt - 1))
     x_edge = (node.x + hw) if side == "right" else (node.x - hw)
     for i, (_px, _py, e_idx, is_src) in enumerate(ordered):
         frac = 0.0 if cnt <= 1 else ((i / (cnt - 1)) * 2.0 - 1.0)
@@ -1054,7 +1252,7 @@ def build_petri_layout(
     subtitle: str = "",
     activity_frequencies: dict[str, int] | None = None,
 ) -> PetriGraphLayout:
-    """Compute classic textbook, collision-free straight-line Sugiyama Petri net layout."""
+    """Compute classic textbook Petri net layout with flat horizontal chains & straight/orthogonal arrows."""
     im_dict = dict(im) if im else {}
     fm_dict = dict(fm) if fm else {}
     freq_map = dict(activity_frequencies) if activity_frequencies else {}
@@ -1099,7 +1297,7 @@ def build_petri_layout(
             sub_lbl = f"FM:{fin_tok}"
         else:
             sub_lbl = ""
-        diameter = 44.0 if (init_tok > 0 or fin_tok > 0) else 42.0
+        diameter = 46.0 if (init_tok > 0 or fin_tok > 0) else 42.0
         node_specs[nid] = {
             "kind": "place",
             "name": raw_name,
@@ -1121,7 +1319,6 @@ def build_petri_layout(
             disp = str(lbl)
             freq_val = int(freq_map[disp]) if disp in freq_map else None
             heat = (float(freq_val) / float(max_freq)) if (freq_val is not None and max_freq > 0) else 0.15
-            # Compact square-ish box for short textbook labels (A, B, C), cleanly sized for real names
             if len(disp) <= 3 and freq_val is None:
                 w = 54.0
                 h = 46.0
@@ -1184,21 +1381,17 @@ def build_petri_layout(
         connected_ids, node_specs, adj_out, adj_in, arc_list
     )
 
-    skip_trans = {
-        nid
-        for nid in connected_ids
-        if node_specs[nid]["kind"] == "silent"
-        and nid not in redo_loop_trans
-        and len(adj_in[nid]) == 1
-        and len(adj_out[nid]) == 1
-    }
-
-    # Phase 2: Strictly bipartite minimum-span layer assignment
-    layer_map, max_layer = _assign_bipartite_layers(
+    # Identify true bypass skip silent transitions (distinct from main-flow init/exit tau!)
+    bypass_skips = _identify_bypass_skips(
         connected_ids, node_specs, dag_out, dag_in, redo_loop_trans
     )
 
-    # Phase 3: Expand long edges with dummy routing nodes
+    # Phase 2: Strictly bipartite minimum-span layer assignment
+    layer_map, max_layer, direct_im_fm = _assign_bipartite_layers(
+        connected_ids, node_specs, dag_out, dag_in, redo_loop_trans, bypass_skips
+    )
+
+    # Phase 3: Expand multi-column edges with dummy routing tracks
     num_layers = (max_layer + 1) if connected_ids else 0
     exp_layers: list[list[str]] = [[] for _ in range(num_layers)]
     exp_out: dict[str, list[str]] = {}
@@ -1206,6 +1399,7 @@ def build_petri_layout(
     is_dummy: dict[str, bool] = {}
     item_heights: dict[str, float] = {}
     item_widths: dict[str, float] = {}
+    subordinate_nodes: set[str] = set(redo_loop_trans) | set(bypass_skips)
 
     for nid in connected_ids:
         exp_layers[layer_map[nid]].append(nid)
@@ -1213,7 +1407,6 @@ def build_petri_layout(
         exp_in[nid] = []
         is_dummy[nid] = False
         sp = node_specs[nid]
-        # Reserve space only when another node shares the same column; singleton Start/End stays vertically centered
         item_heights[nid] = sp["height"]
         item_widths[nid] = sp["width"]
 
@@ -1232,6 +1425,7 @@ def build_petri_layout(
             lu, lv = lv, lu
             is_rev = True
 
+        edge_is_sub = (du in subordinate_nodes) or (dv in subordinate_nodes)
         if lv - lu <= 1:
             chain = [du, dv]
         else:
@@ -1242,6 +1436,8 @@ def build_petri_layout(
                 exp_out[did] = []
                 exp_in[did] = []
                 is_dummy[did] = True
+                if edge_is_sub:
+                    subordinate_nodes.add(did)
                 item_heights[did] = 6.0
                 item_widths[did] = 4.0
                 chain.append(did)
@@ -1254,29 +1450,24 @@ def build_petri_layout(
 
     # Phase 4: Crossing minimization
     ordered_layers = _minimize_crossings(
-        exp_layers, exp_out, exp_in, node_specs, redo_loop_trans, skip_trans
+        exp_layers, exp_out, exp_in, node_specs, redo_loop_trans, bypass_skips, direct_im_fm
     )
 
-    # Phase 5: Horizontal column coordinates & PAV + collinear horizontal vertical coordinates
+    # Phase 5: Vertical Y coordinates (Flat-Backbone PAV + Flat Rail Locking)
     margin_x = 58.0
     margin_top = 48.0
     margin_bottom = 52.0
-    col_gap = 46.0 if len(ordered_layers) >= 10 else 54.0
 
-    col_widths: list[float] = []
-    for col in ordered_layers:
-        real_w = [item_widths[n] for n in col if not is_dummy.get(n, False)]
-        col_widths.append(max(real_w) if real_w else 22.0)
-
-    col_x: list[float] = []
-    cursor_x = margin_x
-    for w in col_widths:
-        col_x.append(cursor_x + w / 2.0)
-        cursor_x += w + col_gap
-
-    main_graph_w = max((cursor_x - col_gap + margin_x) if col_widths else 520.0, 520.0)
-
-    y_raw = _compute_vertical_coords(ordered_layers, exp_out, exp_in, item_heights, is_dummy, arc_chains)
+    y_raw = _compute_vertical_coords(
+        ordered_layers,
+        exp_out,
+        exp_in,
+        item_heights,
+        is_dummy,
+        arc_chains,
+        subordinate_nodes,
+        node_specs,
+    )
 
     if y_raw:
         min_top = min(y_raw[n] - item_heights[n] / 2.0 for n in y_raw)
@@ -1299,6 +1490,41 @@ def build_petri_layout(
     else:
         y_pos = {}
         max_bot = margin_top + 140.0
+
+    # Dynamic gutter width per column gap so staggered orthogonal risers have plenty of room!
+    base_gap = 46.0 if len(ordered_layers) >= 10 else 54.0
+    gutter_riser_count: dict[int, int] = {}
+    for e_idx, ch in arc_chains.items():
+        if len(ch) < 3:
+            continue
+        du, dv = ch[0], ch[-1]
+        lu, lv = layer_map[du], layer_map[dv]
+        if abs(y_pos[du] - y_pos[ch[1]]) > 2.5:
+            gutter_riser_count[lu] = gutter_riser_count.get(lu, 0) + 1
+        if abs(y_pos[ch[-2]] - y_pos[dv]) > 2.5:
+            gutter_riser_count[lv - 1] = gutter_riser_count.get(lv - 1, 0) + 1
+
+    col_widths: list[float] = []
+    for col in ordered_layers:
+        real_w = [item_widths[n] for n in col if not is_dummy.get(n, False)]
+        col_widths.append(max(real_w) if real_w else 22.0)
+
+    col_x: list[float] = []
+    col_right_edge: list[float] = []
+    col_left_edge: list[float] = []
+    cursor_x = margin_x
+    for l_idx, w in enumerate(col_widths):
+        col_left_edge.append(cursor_x)
+        col_x.append(cursor_x + w / 2.0)
+        col_right_edge.append(cursor_x + w)
+        if l_idx + 1 < len(col_widths):
+            risers = gutter_riser_count.get(l_idx, 0)
+            g_gap = max(base_gap, 24.0 + risers * 8.5)
+            cursor_x += w + g_gap
+        else:
+            cursor_x += w
+
+    main_graph_w = max((cursor_x + margin_x) if col_widths else 520.0, 520.0)
 
     coord_xy: dict[str, Point2D] = {}
     for l_idx, col in enumerate(ordered_layers):
@@ -1336,7 +1562,7 @@ def build_petri_layout(
                 len(adj_in[nid]),
                 len(adj_out[nid]),
                 nid in redo_loop_trans,
-                nid in skip_trans,
+                nid in bypass_skips,
             )
             tip = (
                 f"[SILENT TRANSITION τ] {role_sum}\n"
@@ -1411,7 +1637,7 @@ def build_petri_layout(
                 sub_label=sp["sub_label"],
                 x=cx,
                 y=iso_y,
-                width=iso_w,
+                width=sp["width"] if iso_w == sp["width"] else iso_w,
                 height=sp["height"],
                 layer=-1,
                 initial_tokens=sp["initial_tokens"],
@@ -1429,15 +1655,14 @@ def build_petri_layout(
         total_height = iso_y + 54.0
         main_graph_w = max(main_graph_w, iso_x + margin_x)
 
-    # Phase 6: Textbook radial / edge ports & razor-straight geometric polylines
+    # Phase 6: Ports & Two-Mode Zero-Crookedness Edge Routing
+    # Mode A: 100% razor-straight line for adjacent edges & clear line-of-sight shortcuts
+    # Mode B: Crisp 90-degree orthogonal horizontal-vertical rails with staggered gutter risers!
     port_groups: dict[tuple[str, str], list[tuple[float, float, int, bool]]] = {}
-    edge_sides: dict[int, tuple[str, str, bool]] = {}
+    edge_meta: dict[int, tuple[str, str, bool, list[str]]] = {}
 
     for e_idx, (u, v, _w) in enumerate(arc_list):
-        if u not in positioned_nodes or v not in positioned_nodes:
-            continue
-        if u == v:
-            edge_sides[e_idx] = ("top", "top", True)
+        if u not in positioned_nodes or v not in positioned_nodes or u == v:
             continue
         nu = positioned_nodes[u]
         nv = positioned_nodes[v]
@@ -1448,7 +1673,7 @@ def build_petri_layout(
         prev_pt = coord_xy[travel[-2]]
 
         s_side, t_side = ("right", "left") if not is_back else ("left", "right")
-        edge_sides[e_idx] = (s_side, t_side, is_back)
+        edge_meta[e_idx] = (s_side, t_side, is_back, travel)
         port_groups.setdefault((u, s_side), []).append((next_pt[0], next_pt[1], e_idx, True))
         port_groups.setdefault((v, t_side), []).append((prev_pt[0], prev_pt[1], e_idx, False))
 
@@ -1463,8 +1688,63 @@ def build_petri_layout(
             else:
                 dst_port[e_idx] = pt
 
-    edges: list[PetriEdgeLayout] = []
+    # Pre-plan orthogonal vertical risers in every gutter so NO two vertical segments ever overlap!
+    # A gutter g sits between column g and column g+1: [col_right_edge[g], col_left_edge[g+1]]
+    gutter_slots_req: dict[int, list[tuple[float, int, str]]] = {}  # gutter -> [(sort_key, e_idx, tag)]
+    direct_straight_edges: set[int] = set()
     pair_set = {(u, v) for u, v, _ in arc_list}
+
+    for e_idx, (u, v, _w) in enumerate(arc_list):
+        if e_idx not in edge_meta:
+            continue
+        _ss, _ts, is_back, travel = edge_meta[e_idx]
+        p_s = src_port[e_idx]
+        p_t = dst_port[e_idx]
+
+        # 1-hop adjacent column edge -> ALWAYS pure straight line!
+        if len(travel) == 2:
+            direct_straight_edges.add(e_idx)
+            continue
+
+        # Dead-flat horizontal line-of-sight -> pure straight horizontal line;
+        # all other multi-column bypasses use consistent crisp 90-degree orthogonal bus rails!
+        if abs(p_s[1] - p_t[1]) <= 2.5 and _line_of_sight_clear(p_s, p_t, u, v, positioned_nodes, pad=11.0):
+            direct_straight_edges.add(e_idx)
+            continue
+
+        # Otherwise crisp 90-degree orthogonal routing: register vertical riser slots in gutters
+        # For each consecutive pair along travel where Y changes, assign a staggered X in that gutter
+        ys = [p_s[1]] + [coord_xy[mid][1] for mid in travel[1:-1]] + [p_t[1]]
+        ls = [layer_map[u]] + [
+            int(mid.split("_")[-1]) if mid.startswith("__D_") else layer_map[mid]
+            for mid in travel[1:-1]
+        ] + [layer_map[v]]
+        for seg_i in range(len(ys) - 1):
+            if abs(ys[seg_i] - ys[seg_i + 1]) > 1.5:
+                g_idx = min(ls[seg_i], ls[seg_i + 1])
+                # Sort risers so outer long jumps sit neatly without crossing inner risers
+                sort_k = (abs(ys[seg_i] - ys[seg_i + 1]), min(ys[seg_i], ys[seg_i + 1]))
+                gutter_slots_req.setdefault(g_idx, []).append((sort_k[0], e_idx, f"{seg_i}"))
+
+    # Allocate exact X coordinates in each gutter
+    riser_x: dict[tuple[int, str], float] = {}
+    for g_idx, reqs in gutter_slots_req.items():
+        if g_idx < 0 or g_idx + 1 >= len(col_left_edge):
+            continue
+        gx0 = col_right_edge[g_idx] + 10.0
+        gx1 = col_left_edge[g_idx + 1] - 10.0
+        if gx1 <= gx0:
+            mid = 0.5 * (col_right_edge[g_idx] + col_left_edge[g_idx + 1])
+            for _sk, e_idx, tag in reqs:
+                riser_x[(e_idx, tag)] = mid
+        else:
+            reqs.sort(key=lambda item: (item[0], item[1], item[2]))
+            cnt = len(reqs)
+            for idx_r, (_sk, e_idx, tag) in enumerate(reqs):
+                frac = 0.5 if cnt == 1 else (idx_r / (cnt - 1))
+                riser_x[(e_idx, tag)] = gx0 + frac * (gx1 - gx0)
+
+    edges: list[PetriEdgeLayout] = []
 
     for e_idx, (u, v, w) in enumerate(arc_list):
         nu = positioned_nodes.get(u)
@@ -1504,26 +1784,43 @@ def build_petri_layout(
             )
             continue
 
-        _s_side, _t_side, is_back = edge_sides[e_idx]
-        chain = arc_chains.get(e_idx, [u, v])
-        travel = list(reversed(chain)) if (chain[0] != u) else list(chain)
+        _ss, _ts, is_back, travel = edge_meta[e_idx]
+        p_s = src_port[e_idx]
+        p_t = dst_port[e_idx]
 
-        raw_pts: list[Point2D] = [src_port[e_idx]]
-        for mid_id in travel[1:-1]:
-            raw_pts.append(coord_xy[mid_id])
-        raw_pts.append(dst_port[e_idx])
-
-        # Direct bidirectional pair between the exact same two nodes: subtle symmetric arch so both are visible
-        bidirectional = (v, u) in pair_set and len(raw_pts) == 2
-        if bidirectional:
-            a, b = raw_pts[0], raw_pts[1]
-            bow = -16.0 if not is_back else 16.0
-            mid_wp = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]) + bow)
-            clean_pts = [a, mid_wp, b]
+        if e_idx in direct_straight_edges:
+            bidirectional = (v, u) in pair_set and len(travel) == 2
+            if bidirectional:
+                bow = -16.0 if not is_back else 16.0
+                mid_wp = (0.5 * (p_s[0] + p_t[0]), 0.5 * (p_s[1] + p_t[1]) + bow)
+                clean_pts = [p_s, mid_wp, p_t]
+            else:
+                clean_pts = [p_s, p_t]
         else:
-            clean_pts = _prune_collinear(raw_pts, eps=0.9)
+            # Crisp 90-degree orthogonal polyline (strictly horizontal & vertical segments!)
+            ys = [p_s[1]] + [coord_xy[mid][1] for mid in travel[1:-1]] + [p_t[1]]
+            ls = [layer_map[u]] + [
+                int(mid.split("_")[-1]) if mid.startswith("__D_") else layer_map[mid]
+                for mid in travel[1:-1]
+            ] + [layer_map[v]]
 
-        # Build backward-compatible linear/straight cubic segments along polyline
+            # Ensure horizontal arrival directly into circular place boundary at exact y = p_t[1]
+            ortho_pts: list[Point2D] = [p_s]
+            cur_y = p_s[1]
+            for seg_i in range(len(ys) - 1):
+                nxt_y = ys[seg_i + 1]
+                if abs(nxt_y - cur_y) > 1.5:
+                    g_idx = min(ls[seg_i], ls[seg_i + 1])
+                    gx = riser_x.get(
+                        (e_idx, f"{seg_i}"),
+                        0.5 * (col_right_edge[g_idx] + col_left_edge[min(g_idx + 1, len(col_left_edge) - 1)]),
+                    )
+                    ortho_pts.append((gx, cur_y))
+                    ortho_pts.append((gx, nxt_y))
+                    cur_y = nxt_y
+            ortho_pts.append(p_t)
+            clean_pts = _prune_collinear(ortho_pts, eps=0.5)
+
         segs = []
         for a, b in zip(clean_pts, clean_pts[1:]):
             c1 = (a[0] + (b[0] - a[0]) / 3.0, a[1] + (b[1] - a[1]) / 3.0)
@@ -1567,7 +1864,7 @@ def build_petri_layout(
 
 
 def _edge_svg_path(e: PetriEdgeLayout) -> str:
-    """Render razor-straight lines with tiny smooth 9px corner fillets only at bends."""
+    """Render razor-straight lines and crisp 90-degree orthogonal paths with tiny 5px rounded corners."""
     pts = e.polyline
     if pts and len(pts) >= 2:
         if len(pts) == 2:
@@ -1579,8 +1876,8 @@ def _edge_svg_path(e: PetriEdgeLayout) -> str:
             p_next = pts[i + 1]
             d1 = math.hypot(p_cur[0] - p_prev[0], p_cur[1] - p_prev[1])
             d2 = math.hypot(p_next[0] - p_cur[0], p_next[1] - p_cur[1])
-            r = min(10.0, 0.35 * d1, 0.35 * d2)
-            if r < 1.5:
+            r = min(5.5, 0.35 * d1, 0.35 * d2)
+            if r < 1.2:
                 chunks.append(f"L {p_cur[0]:.2f} {p_cur[1]:.2f}")
             else:
                 q1x = p_cur[0] - r * (p_cur[0] - p_prev[0]) / d1
@@ -1629,49 +1926,40 @@ def render_petri_svg(layout: PetriGraphLayout, include_header: bool = True) -> s
                 f"{html.escape(layout.subtitle)}</text>"
             )
 
-        # Embedded Classic Textbook Petri Net Legend Strip
         ly = 66.0
         parts.append(
             f'<rect x="24" y="52" width="{total_w - 48:.1f}" height="26" rx="3" '
             f'fill="#FAFAFA" stroke="#D4D4D8" stroke-width="1"/>'
         )
         lx = 38.0
-        # 1. Place
         parts.append(f'<circle cx="{lx + 7:.1f}" cy="{ly - 1:.1f}" r="6.5" fill="#FFFFFF" stroke="#000000" stroke-width="1.8"/>')
         parts.append(f'<text x="{lx + 19:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" fill="#111111">Place (State)</text>')
         lx += 98.0
-        # 2. Initial Marking
         parts.append(f'<circle cx="{lx + 7:.1f}" cy="{ly - 1:.1f}" r="6.5" fill="#FFFFFF" stroke="#000000" stroke-width="1.9"/>')
         parts.append(f'<circle cx="{lx + 7:.1f}" cy="{ly - 1:.1f}" r="2.7" fill="#000000"/>')
         parts.append(f'<text x="{lx + 19:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" font-weight="600" fill="#000000">Initial Marking</text>')
         lx += 112.0
-        # 3. Final Marking
         parts.append(f'<circle cx="{lx + 7:.1f}" cy="{ly - 1:.1f}" r="6.5" fill="#FFFFFF" stroke="#000000" stroke-width="1.9"/>')
         parts.append(f'<circle cx="{lx + 7:.1f}" cy="{ly - 1:.1f}" r="3.8" fill="none" stroke="#000000" stroke-width="1.1"/>')
         parts.append(f'<text x="{lx + 19:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" font-weight="600" fill="#000000">Final Marking</text>')
         lx += 108.0
-        # 4. Transition (sharp bold black rectangle)
         parts.append(f'<rect x="{lx:.1f}" y="{ly - 7.5:.1f}" width="16" height="13" fill="#FFFFFF" stroke="#000000" stroke-width="2.0"/>')
         parts.append(f'<text x="{lx + 22:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" fill="#000000">Transition (Aktivitas)</text>')
         lx += 138.0
-        # 5. Silent Transition (sharp solid black bar)
         parts.append(f'<rect x="{lx:.1f}" y="{ly - 7.5:.1f}" width="10" height="13" fill="#000000" stroke="#000000" stroke-width="1"/>')
         parts.append(f'<text x="{lx + 5:.1f}" y="{ly + 2.5:.1f}" font-size="9" font-weight="700" text-anchor="middle" fill="#FFFFFF">τ</text>')
         parts.append(f'<text x="{lx + 16:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" fill="#111111">Silent τ</text>')
         lx += 68.0
-        # 6. Arc
         parts.append(f'<line x1="{lx:.1f}" y1="{ly - 1:.1f}" x2="{lx + 16:.1f}" y2="{ly - 1:.1f}" stroke="#111111" stroke-width="1.5"/>')
         parts.append(f'<polygon points="{lx + 20:.1f},{ly - 1:.1f} {lx + 14:.1f},{ly - 3.8:.1f} {lx + 14:.1f},{ly + 1.8:.1f}" fill="#111111"/>')
         parts.append(f'<text x="{lx + 25:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" fill="#111111">Arc</text>')
         lx += 52.0
-        # 7. Loop Arc
         parts.append(f'<line x1="{lx:.1f}" y1="{ly - 1:.1f}" x2="{lx + 16:.1f}" y2="{ly - 1:.1f}" stroke="#334155" stroke-width="1.5" stroke-dasharray="3.5,2.5"/>')
         parts.append(f'<polygon points="{lx + 20:.1f},{ly - 1:.1f} {lx + 14:.1f},{ly - 3.8:.1f} {lx + 14:.1f},{ly + 1.8:.1f}" fill="#334155"/>')
         parts.append(f'<text x="{lx + 25:.1f}" y="{ly + 2.5:.1f}" font-size="10.5" fill="#334155">Loop Arc</text>')
 
     parts.append(f'<g transform="translate(0, {header_h:.1f})">')
 
-    # Isolated elements divider if present
     if layout.isolated_banner_y is not None:
         by = layout.isolated_banner_y
         parts.append(
@@ -1683,7 +1971,7 @@ def render_petri_svg(layout: PetriGraphLayout, include_header: bool = True) -> s
             f"Elemen Terisolasi (0 arc masuk &amp; 0 arc keluar — penyebab struktur Not Sound):</text>"
         )
 
-    # 1. Crisp Straight-Line / Filleted Arcs underneath nodes
+    # 1. Crisp Straight-Line / Orthogonal Arcs underneath nodes
     for e in layout.edges:
         stroke = "#334155" if e.is_back_edge else "#111111"
         dash = ' stroke-dasharray="5,3.5"' if e.is_back_edge else ""

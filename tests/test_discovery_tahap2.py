@@ -90,16 +90,61 @@ def test_f09_subset_consistency_across_alpha_and_inductive(synth_log) -> None:
 
 
 def test_f10_petri_net_layout_and_svg_png_export(synth_log, tmp_path) -> None:
-    """Petri net layout generates valid non-empty vector SVG and raster PNG files."""
+    """Petri net layout generates clean bipartite, collision-free SVG/PNG with embedded standard legend."""
     net, im, fm = pm4py.discover_petri_net_inductive(synth_log.df, noise_threshold=0.0)
     layout = build_petri_layout(net, im, fm, title="Test Inductive Net")
     assert len(layout.nodes) == len(net.places) + len(net.transitions)
     assert len(layout.edges) == len(net.arcs)
 
+    # Strict bipartite parity check: Places and Transitions never occupy the same layer
+    connected_nodes = [n for n in layout.nodes if not n.is_isolated]
+    place_layers = {n.layer for n in connected_nodes if n.kind == "place"}
+    trans_layers = {n.layer for n in connected_nodes if n.kind != "place"}
+    assert place_layers.isdisjoint(trans_layers)
+
+    # Every routed edge has at least one smooth cubic segment and valid arrowhead
+    for edge in layout.edges:
+        assert len(edge.segments) >= 1
+        assert len(edge.arrow_pts) == 3
+
+    # Non-overlapping bounding boxes within every column
+    by_layer: dict[int, list] = {}
+    for n in connected_nodes:
+        by_layer.setdefault(n.layer, []).append(n)
+    for col_nodes in by_layer.values():
+        col_nodes.sort(key=lambda nd: nd.y)
+        for a, b in zip(col_nodes, col_nodes[1:]):
+            min_dist = a.height / 2.0 + b.height / 2.0
+            assert (b.y - a.y) >= min_dist - 0.5
+
     svg_path = export_petri_image(layout, str(tmp_path / "model.svg"))
     png_path = export_petri_image(layout, str(tmp_path / "model.png"))
     assert os.path.isfile(svg_path) and os.path.getsize(svg_path) > 500
     assert os.path.isfile(png_path) and os.path.getsize(png_path) > 1000
+    with open(svg_path, encoding="utf-8") as f:
+        svg_txt = f.read()
+    for legend_token in ("Place (State)", "Initial Marking", "Final Marking", "Transition (Aktivitas)"):
+        assert legend_token in svg_txt
+
+
+def test_f10_acyclic_petri_net_has_zero_false_back_edges() -> None:
+    """Acyclic Petri nets (like Sepsis Alpha Miner) must produce zero bogus back-edges."""
+    sepsis_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Sepsis Cases - Event Log.xes.gz")
+    if not os.path.isfile(sepsis_path):
+        pytest.skip("Sepsis XES tidak tersedia di direktori proyek")
+    sepsis_log = load_xes_file(sepsis_path)
+    net_a, im_a, fm_a = pm4py.discover_petri_net_alpha(sepsis_log.df)
+    lay_a = build_petri_layout(net_a, im_a, fm_a, title="Sepsis Alpha")
+    assert sum(1 for e in lay_a.edges if e.is_back_edge) == 0
+    assert any(n.is_isolated and n.display_label == "Admission IC" for n in lay_a.nodes)
+
+    net_i, im_i, fm_i = pm4py.discover_petri_net_inductive(sepsis_log.df, noise_threshold=0.0)
+    lay_i = build_petri_layout(net_i, im_i, fm_i, title="Sepsis Inductive")
+    assert len(lay_i.nodes) == len(net_i.places) + len(net_i.transitions)
+    assert len(lay_i.edges) == len(net_i.arcs)
+    # Exactly 6 redo loops in Sepsis Inductive baseline -> 12 back-arcs (2 per redo tau)
+    assert sum(1 for e in lay_i.edges if e.is_back_edge) == 12
+    assert sum(1 for n in lay_i.nodes if n.is_redo_loop) == 6
 
 
 def test_f11_soundness_tuple_false_is_never_truthy() -> None:
@@ -175,6 +220,17 @@ def test_gui_offscreen_smoke(synth_log) -> None:
     win._on_load_finished((synth_log, overview))
     res = win.engine.run_discovery(ALGO_ALPHA, soundness_timeout_sec=10.0)
     win._on_discovery_finished(res)
+    viewer = win.page_discovery.petri_viewer
+    assert not viewer.legend_bar.isHidden()
+    assert viewer.btn_legend.isChecked()
+    if viewer._layout_data and viewer._layout_data.nodes:
+        first_nid = viewer._layout_data.nodes[0].node_id
+        viewer._on_node_clicked(first_nid)
+        assert viewer._selected_nid == first_nid
+        assert not viewer.btn_clear_hl.isHidden()
+        viewer.clear_highlight()
+        assert viewer._selected_nid is None
+        assert viewer.btn_clear_hl.isHidden()
     for page_idx in range(6):
         win.switch_page(page_idx)
         app.processEvents()

@@ -41,6 +41,7 @@ from gui.icons import make_mono_icon, make_nav_icon
 from gui.page_data import DataPage
 from gui.page_discovery import DiscoveryPage
 from gui.page_ekspor import EksporPage
+from gui.page_filter import FilterPage, execute_filter_task
 from gui.page_kasus import KasusPage
 from gui.page_overview import OverviewPage
 from gui.page_soal import SoalPage
@@ -94,13 +95,14 @@ class MainWindow(QMainWindow):
 
         h_lay.addSpacing(18)
 
-        # Center Flush Connected Disco View Tabs (Map | Statistics | Cases | Dataset | BPIC17)
-        # Note: Stack indices remain: 0=Dataset, 1=Statistics, 2=Map, 3=Cases, 4=BPIC17, 5=Export
+        # Center Flush Connected Disco View Tabs (Map | Statistics | Cases | Filter | Dataset | BPIC17)
+        # Note: Stack indices remain: 0=Dataset, 1=Statistics, 2=Map, 3=Cases, 4=BPIC17, 5=Export, 6=Filter
         self._nav_buttons: dict[int, QPushButton] = {}
         tab_order = [
             (2, "Map"),
             (1, "Statistics"),
             (3, "Cases"),
+            (6, "Filter"),
             (0, "Dataset"),
             (4, "BPIC17"),
         ]
@@ -143,6 +145,7 @@ class MainWindow(QMainWindow):
         self.page_kasus = KasusPage()
         self.page_soal = SoalPage()
         self.page_ekspor = EksporPage()
+        self.page_filter = FilterPage()
 
         self.stack.addWidget(self.page_data)       # 0: Dataset (F01 & F08)
         self.stack.addWidget(self.page_overview)   # 1: Statistics (F02)
@@ -150,6 +153,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.page_kasus)      # 3: Cases (F07)
         self.stack.addWidget(self.page_soal)       # 4: BPIC17 (F03–F06)
         self.stack.addWidget(self.page_ekspor)     # 5: Export (F07 & F12)
+        self.stack.addWidget(self.page_filter)     # 6: Filter & Sublog Export
         outer_lay.addWidget(self.stack, stretch=1)
 
         # ---- 3. FLUXICON DISCO BOTTOM GRAY ACTION BAR ----
@@ -167,6 +171,13 @@ class MainWindow(QMainWindow):
         self.btn_foot_open.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_foot_open.clicked.connect(self.page_data._open_file_dialog)
         bb_lay.addWidget(self.btn_foot_open)
+
+        self.btn_foot_filter = QPushButton(" Filter")
+        self.btn_foot_filter.setProperty("footerBtn", "true")
+        self.btn_foot_filter.setIcon(make_nav_icon("filter", 15, dark_bar=True))
+        self.btn_foot_filter.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_foot_filter.clicked.connect(lambda: self.switch_page(6))
+        bb_lay.addWidget(self.btn_foot_filter)
 
         self.btn_foot_map = QPushButton(" Discovery")
         self.btn_foot_map.setProperty("footerBtn", "true")
@@ -235,10 +246,14 @@ class MainWindow(QMainWindow):
         self.page_overview.open_case_requested.connect(self._open_case_from_overview)
 
         self.page_discovery.run_discovery_requested.connect(self._start_discovery)
+        self.page_discovery.run_compare_all_requested.connect(self._start_compare_all_discoveries)
         self.page_discovery.export_metrics_requested.connect(self._export_discovery_csv)
         self.page_discovery.petri_viewer.export_completed.connect(
             lambda p: self.lbl_status.setText(f"Petri net disimpan: {os.path.basename(p)}")
         )
+
+        self.page_filter.run_filter_requested.connect(self._start_run_filter)
+        self.page_filter.activate_sublog_requested.connect(self._start_load_file)
 
         self.page_soal.run_all_requested.connect(self._start_run_all)
         self.page_soal.run_single_requested.connect(self._start_run_single)
@@ -250,10 +265,11 @@ class MainWindow(QMainWindow):
 
         # ---- Keyboard shortcuts ----
         QShortcut(QKeySequence("Ctrl+O"), self, self.page_data._open_file_dialog)
+        QShortcut(QKeySequence("Ctrl+F"), self, lambda: self.switch_page(6))
         QShortcut(QKeySequence("Ctrl+D"), self, lambda: self.switch_page(2))
         QShortcut(QKeySequence("Ctrl+R"), self, self._shortcut_run_all)
         QShortcut(QKeySequence("Ctrl+E"), self, lambda: self.switch_page(5))
-        for idx in range(6):
+        for idx in range(7):
             QShortcut(QKeySequence(f"Ctrl+{idx + 1}"), self, lambda i=idx: self.switch_page(i))
 
         self.switch_page(0)
@@ -268,6 +284,7 @@ class MainWindow(QMainWindow):
         self.btn_foot_open.setEnabled(not busy)
         self.page_data.set_busy(busy)
         self.page_discovery.set_busy(busy)
+        self.page_filter.set_busy(busy)
         self.page_soal.set_busy(busy)
         self.lbl_status.setText(message)
         self.progress_bar.setVisible(busy)
@@ -306,6 +323,7 @@ class MainWindow(QMainWindow):
         self.engine.clear_log()
         self.page_overview.clear_log()
         self.page_discovery.clear_log()
+        self.page_filter.clear_log()
         self.page_kasus.clear_log()
         self.page_soal.clear_log()
         self._sync_export_state()
@@ -368,6 +386,7 @@ class MainWindow(QMainWindow):
         self.page_data.set_log(log)
         self.page_overview.set_overview(overview)
         self.page_discovery.set_log(log)
+        self.page_filter.set_log(log)
         self.page_kasus.set_log(log)
         self.page_soal.set_log(log)
         self._sync_export_state()
@@ -393,6 +412,30 @@ class MainWindow(QMainWindow):
         self.btn_cancel.setEnabled(True)
         self._set_busy(False, "Operasi dibatalkan")
 
+    # ---- Event Log Filtering & Sublog Export ----
+    def _start_run_filter(self, source_log: EventLogData, filter_key: str, params: dict) -> None:
+        if source_log is None or self._active_worker is not None:
+            return
+        self.btn_cancel.setEnabled(False)
+        self._set_busy(True, f"Menerapkan filter ({filter_key})…", indeterminate=True)
+
+        worker = FunctionWorker(execute_filter_task, source_log, filter_key, params, pass_progress=False)
+        worker.signals.finished.connect(self._on_filter_finished)
+        worker.signals.error.connect(self._on_filter_error)
+        self._active_worker = worker
+        self.thread_pool.start(worker)
+
+    def _on_filter_finished(self, out) -> None:
+        self.page_filter.set_filter_output(out)
+        self._set_busy(
+            False,
+            f"Filter selesai ({format_int_id(out.case_count)} case, {format_int_id(out.event_count)} event) · {out.elapsed_seconds:.2f}s",
+        )
+
+    def _on_filter_error(self, message: str, _detail: str) -> None:
+        self._set_busy(False, "Filtering gagal")
+        QMessageBox.warning(self, "Filtering Tidak Dapat Dijalankan", message)
+
     # ---- Process Discovery & Model Quality Evaluation (F09–F12) ----
     def _start_discovery(
         self,
@@ -405,7 +448,12 @@ class MainWindow(QMainWindow):
             return
         self.page_discovery.clear_active_result()
         self.btn_cancel.setEnabled(True)
-        algo_name = "Alpha Miner" if algo_key == "alpha" else "Inductive Miner"
+        algo_names = {
+            "alpha": "Alpha Miner",
+            "heuristics": "Heuristics Miner",
+            "inductive": "Inductive Miner",
+        }
+        algo_name = algo_names.get(algo_key, algo_key)
         self._set_busy(True, f"Running {algo_name}…", indeterminate=False)
 
         worker = FunctionWorker(
@@ -422,6 +470,44 @@ class MainWindow(QMainWindow):
         worker.signals.cancelled.connect(self._on_task_cancelled)
         self._active_worker = worker
         self.thread_pool.start(worker)
+
+    def _start_compare_all_discoveries(
+        self,
+        noise_threshold: float,
+        subset_max_cases: int | None,
+        soundness_timeout: float,
+    ) -> None:
+        if self.engine.log is None or self._active_worker is not None:
+            return
+        self.btn_cancel.setEnabled(True)
+        self._set_busy(
+            True,
+            "Menjalankan Alpha, Heuristics, dan Inductive Miner…",
+            indeterminate=False,
+        )
+        worker = FunctionWorker(
+            self.engine.run_all_discoveries,
+            noise_threshold,
+            subset_max_cases,
+            soundness_timeout,
+            pass_progress=True,
+        )
+        worker.signals.progress.connect(self._on_progress)
+        worker.signals.finished.connect(self._on_compare_all_finished)
+        worker.signals.error.connect(self._on_discovery_error)
+        worker.signals.cancelled.connect(self._on_task_cancelled)
+        self._active_worker = worker
+        self.thread_pool.start(worker)
+
+    def _on_compare_all_finished(self, results: dict[str, DiscoveryModelResult]) -> None:
+        has_runs = len(self.engine.discovery_runs) > 0
+        self.page_discovery.set_compare_all_results(results, has_any_runs=has_runs)
+        self._sync_export_state()
+        total_t = sum(r.discovery_seconds + r.evaluation_seconds for r in results.values())
+        self._set_busy(
+            False,
+            f"Komparasi 3 algoritma selesai · total {total_t:.2f}s",
+        )
 
     def _on_discovery_finished(self, res: DiscoveryModelResult) -> None:
         has_runs = len(self.engine.discovery_runs) > 0

@@ -1,4 +1,4 @@
-"""F09, F11, F12: Process Discovery (Alpha & Inductive Miner), Soundness, and 4 Quality Metrics."""
+"""F09, F11, F12: Process Discovery (Alpha, Heuristics & Inductive Miner), Soundness, and 4 Quality Metrics."""
 
 from __future__ import annotations
 
@@ -29,7 +29,9 @@ from core.models import (
 from core.soundness_worker import parse_soundness_output
 
 ALGO_ALPHA = "alpha"
+ALGO_HEURISTICS = "heuristics"
 ALGO_INDUCTIVE = "inductive"
+ALL_ALGORITHMS = (ALGO_ALPHA, ALGO_HEURISTICS, ALGO_INDUCTIVE)
 DEFAULT_SOUNDNESS_TIMEOUT_SEC = 25.0
 
 
@@ -513,6 +515,28 @@ def run_discovery_and_evaluation(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             net, im, fm = pm4py.discover_petri_net_alpha(
+                eval_df,
+                activity_key="concept:name",
+                timestamp_key="time:timestamp",
+                case_id_key="case:concept:name",
+            )
+        discovery_seconds = time.perf_counter() - t_disc0
+
+    elif algo == ALGO_HEURISTICS:
+        algo_label = "Heuristics Miner"
+        params = {}
+        is_baseline = True
+        disc_call = "pm4py.discover_petri_net_heuristics(log)"
+        if progress_cb:
+            progress_cb(
+                12,
+                f"Menjalankan Heuristics Miner (default PM4Py) pada {format_int_id(eval_cases)} case…",
+            )
+
+        t_disc0 = time.perf_counter()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            net, im, fm = pm4py.discover_petri_net_heuristics(
                 eval_df,
                 activity_key="concept:name",
                 timestamp_key="time:timestamp",

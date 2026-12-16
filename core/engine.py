@@ -27,6 +27,7 @@ from core.analyzer_11_22 import (
     analyze_11_22,
 )
 from core.discovery import (
+    ALL_ALGORITHMS,
     DEFAULT_SOUNDNESS_TIMEOUT_SEC,
     run_discovery_and_evaluation,
 )
@@ -154,6 +155,46 @@ class AnalysisEngine:
         run_id = f"{res.algorithm_key}_{suffix}"
         self.discovery_runs[run_id] = res
         return res
+
+    def run_all_discoveries(
+        self,
+        noise_threshold: float = 0.0,
+        subset_max_cases: int | None = None,
+        soundness_timeout_sec: float = DEFAULT_SOUNDNESS_TIMEOUT_SEC,
+        progress_cb: ProgressCallback | None = None,
+        cancel_check: CancelCheck | None = None,
+    ) -> dict[str, DiscoveryModelResult]:
+        """Run Alpha Miner, Heuristics Miner, and Inductive Miner sequentially on identical log."""
+        if self.log is None:
+            raise RuntimeError("Belum ada event log yang dimuat.")
+
+        out: dict[str, DiscoveryModelResult] = {}
+        n_algos = len(ALL_ALGORITHMS)
+        for idx, algo_key in enumerate(ALL_ALGORITHMS):
+            if cancel_check and cancel_check():
+                raise LoadCancelledError("Komparasi discovery dibatalkan oleh pengguna.")
+            base_pct = int((idx / n_algos) * 100)
+            span = int(100 / n_algos)
+
+            def _sub_prog(pct: int, msg: str, b: int = base_pct, s: int = span) -> None:
+                if progress_cb:
+                    scaled = min(99, b + int((pct / 100.0) * s))
+                    progress_cb(scaled, f"[{idx + 1}/{n_algos}] {msg}")
+
+            nt = noise_threshold if algo_key == "inductive" else 0.0
+            res = self.run_discovery(
+                algorithm_key=algo_key,
+                noise_threshold=nt,
+                subset_max_cases=subset_max_cases,
+                soundness_timeout_sec=soundness_timeout_sec,
+                progress_cb=_sub_prog,
+                cancel_check=cancel_check,
+            )
+            out[algo_key] = res
+
+        if progress_cb:
+            progress_cb(100, "Ketiga algoritma selesai dievaluasi.")
+        return out
 
     def run_question(
         self,

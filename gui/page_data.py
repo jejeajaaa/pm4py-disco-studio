@@ -66,8 +66,13 @@ class DataPage(QWidget):
         self.btn_choose.clicked.connect(self._open_file_dialog)
         dz_lay.addWidget(self.btn_choose)
 
+        self.btn_bpi2012 = QPushButton("Muat BPI Challenge 2012")
+        self.btn_bpi2012.setProperty("primary", "true")
+        self.btn_bpi2012.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_bpi2012.clicked.connect(self._load_bpi2012_shortcut)
+        dz_lay.addWidget(self.btn_bpi2012)
+
         self.btn_sepsis = QPushButton("Muat Sepsis Cases (Tahap 2)")
-        self.btn_sepsis.setProperty("primary", "true")
         self.btn_sepsis.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_sepsis.clicked.connect(self._load_sepsis_shortcut)
         dz_lay.addWidget(self.btn_sepsis)
@@ -83,7 +88,7 @@ class DataPage(QWidget):
         dz_lay.addStretch()
         root.addWidget(self.drop_zone)
 
-        # Hide Sepsis quick button only if neither .xes nor .xes.gz exists in project root
+        self.btn_bpi2012.setVisible(self._find_bpi2012_path() is not None)
         self.btn_sepsis.setVisible(self._find_sepsis_path() is not None)
 
         # ---- Error Box ----
@@ -294,6 +299,19 @@ class DataPage(QWidget):
         root.addWidget(self.info_splitter, stretch=1)
         root.addStretch()
 
+    def _find_bpi2012_path(self) -> str | None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for fname in (
+            "BPI_Challenge_2012.xes",
+            "BPI Challenge 2012.xes",
+            "BPI_Challenge_2012.xes.gz",
+            "BPI Challenge 2012.xes.gz",
+        ):
+            p = os.path.join(base_dir, fname)
+            if os.path.isfile(p):
+                return p
+        return None
+
     def _find_sepsis_path(self) -> str | None:
         base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for fname in ("Sepsis Cases - Event Log.xes", "Sepsis Cases - Event Log.xes.gz"):
@@ -304,6 +322,7 @@ class DataPage(QWidget):
 
     def set_busy(self, busy: bool) -> None:
         self.btn_choose.setEnabled(not busy)
+        self.btn_bpi2012.setEnabled(not busy)
         self.btn_sepsis.setEnabled(not busy)
         self.btn_synthetic.setEnabled(not busy)
         self.btn_toggle_map.setEnabled(not busy)
@@ -476,7 +495,8 @@ class DataPage(QWidget):
         self.info_splitter.setVisible(True)
 
     def _open_file_dialog(self) -> None:
-        start_dir = os.path.dirname(self._log.file_path) if self._log else os.getcwd()
+        proj_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        start_dir = os.path.dirname(self._log.file_path) if self._log else proj_root
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Pilih Event Log XES",
@@ -485,6 +505,11 @@ class DataPage(QWidget):
         )
         if path:
             self.file_selected.emit(path)
+
+    def _load_bpi2012_shortcut(self) -> None:
+        p = self._find_bpi2012_path()
+        if p:
+            self.file_selected.emit(p)
 
     def _load_sepsis_shortcut(self) -> None:
         p = self._find_sepsis_path()

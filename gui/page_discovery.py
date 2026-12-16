@@ -1,9 +1,10 @@
-"""F09-F12: Fluxicon Disco-styled Process Map & Inspector Dock (Left Full Canvas + Right Control/Quality Panel)."""
+"""F09-F12: Fluxicon Disco-styled Process Map, 3-Algorithm Comparison Table & Quality Inspector Dock."""
 
 from __future__ import annotations
 
 import os
 
+import pandas as pd
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QProgressBar,
     QPushButton,
@@ -19,16 +21,24 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QStackedWidget,
+    QTableView,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from core.discovery import ALGO_ALPHA, ALGO_INDUCTIVE, DEFAULT_SOUNDNESS_TIMEOUT_SEC
+from core.discovery import (
+    ALGO_ALPHA,
+    ALGO_HEURISTICS,
+    ALGO_INDUCTIVE,
+    ALL_ALGORITHMS,
+    DEFAULT_SOUNDNESS_TIMEOUT_SEC,
+)
 from core.models import DiscoveryModelResult, EventLogData, MetricValue, format_float_id, format_int_id
 from core.petri_vis import build_petri_layout
 from gui.petri_viewer import PetriNetViewer
 from gui.style import COLORS, MONO_FONT_FAMILY, wrap_empty_state
+from gui.table_models import DataFrameTableModel, configure_fast_table
 
 
 def _make_inspector_header(title_text: str) -> QFrame:
@@ -44,15 +54,17 @@ def _make_inspector_header(title_text: str) -> QFrame:
 
 
 class DiscoveryPage(QWidget):
-    """Fluxicon Disco 'Map' View: Left full-bleed Petri net canvas + Right 390px Discovery & Metrics Inspector."""
+    """Fluxicon Disco 'Map' View: Left Petri Net / 3-Model Comparison Canvas + Right 392px Discovery & Metrics Dock."""
 
     run_discovery_requested = Signal(str, float, object, float)
+    run_compare_all_requested = Signal(float, object, float)
     export_metrics_requested = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._log: EventLogData | None = None
         self._current_result: DiscoveryModelResult | None = None
+        self._algo_results: dict[str, DiscoveryModelResult] = {}
         self._selected_algo: str = ALGO_ALPHA
         self._error_detail_text: str = ""
 
@@ -75,11 +87,64 @@ class DiscoveryPage(QWidget):
         split_lay.setSpacing(0)
         root.addWidget(self.content)
 
-        # ================= LEFT AREA: MAP CANVAS =================
+        # ================= LEFT AREA: VIEW SWITCHER + MAP CANVAS / COMPARISON TABLE =================
         left_area = QWidget()
         left_lay = QVBoxLayout(left_area)
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(0)
+
+        # Slim top sub-bar on Map Canvas: switch between Petri Net Diagram and 3-Algorithm Comparison Table
+        self.canvas_bar = QFrame()
+        self.canvas_bar.setObjectName("discoSubHeader")
+        self.canvas_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.canvas_bar.setFixedHeight(36)
+        cb_lay = QHBoxLayout(self.canvas_bar)
+        cb_lay.setContentsMargins(12, 0, 12, 0)
+        cb_lay.setSpacing(6)
+
+        self.btn_view_petri = QPushButton("Petri Net")
+        self.btn_view_petri.setProperty("discoSeg", "left")
+        self.btn_view_petri.setCheckable(True)
+        self.btn_view_petri.setChecked(True)
+        self.btn_view_petri.setMinimumWidth(92)
+        self.btn_view_petri.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_view_petri.clicked.connect(lambda: self._switch_canvas_mode("petri"))
+
+        self.btn_view_compare = QPushButton("Tabel Komparasi (3 Algoritma)")
+        self.btn_view_compare.setProperty("discoSeg", "right")
+        self.btn_view_compare.setCheckable(True)
+        self.btn_view_compare.setMinimumWidth(198)
+        self.btn_view_compare.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_view_compare.clicked.connect(lambda: self._switch_canvas_mode("compare"))
+
+        view_seg = QHBoxLayout()
+        view_seg.setSpacing(0)
+        view_seg.addWidget(self.btn_view_petri)
+        view_seg.addWidget(self.btn_view_compare)
+        cb_lay.addLayout(view_seg)
+
+        cb_lay.addSpacing(12)
+        lbl_cached = QLabel("Model Tersimpan:")
+        lbl_cached.setProperty("role", "muted")
+        cb_lay.addWidget(lbl_cached)
+
+        self._cached_pills: dict[str, QPushButton] = {}
+        for ak, albl in (
+            (ALGO_ALPHA, "Alpha Miner"),
+            (ALGO_HEURISTICS, "Heuristics Miner"),
+            (ALGO_INDUCTIVE, "Inductive Miner"),
+        ):
+            pbtn = QPushButton(albl)
+            pbtn.setProperty("discoPill", "true")
+            pbtn.setCheckable(True)
+            pbtn.setEnabled(False)
+            pbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            pbtn.clicked.connect(lambda _c=False, k=ak: self._activate_cached_model(k))
+            cb_lay.addWidget(pbtn)
+            self._cached_pills[ak] = pbtn
+
+        cb_lay.addStretch()
+        left_lay.addWidget(self.canvas_bar)
 
         # Error banner (hidden unless discovery fails)
         self.error_box = QFrame()
@@ -110,7 +175,7 @@ class DiscoveryPage(QWidget):
 
         self.left_stack = QStackedWidget()
 
-        # Page 0: Ready-to-discover studio launcher card on dot-tinted backdrop
+        # Page 0: Ready-to-discover studio launcher card
         idle_canvas = QFrame()
         idle_canvas.setStyleSheet("QFrame { background-color: #EDF0F6; }")
         ic_lay = QVBoxLayout(idle_canvas)
@@ -119,12 +184,12 @@ class DiscoveryPage(QWidget):
         launch_card = QFrame()
         launch_card.setProperty("emptyCard", "true")
         launch_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        launch_card.setFixedWidth(490)
+        launch_card.setFixedWidth(560)
         lc_lay = QVBoxLayout(launch_card)
         lc_lay.setContentsMargins(28, 24, 28, 24)
         lc_lay.setSpacing(12)
 
-        lc_title = QLabel("Siap Menjalankan Process Discovery")
+        lc_title = QLabel("Siap Menjalankan Process Discovery & Evaluasi Kualitas")
         lc_title.setProperty("role", "pageTitle")
         lc_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_idle_log = QLabel("")
@@ -133,30 +198,116 @@ class DiscoveryPage(QWidget):
         self.lbl_idle_log.setWordWrap(True)
 
         quick_row = QHBoxLayout()
-        quick_row.setSpacing(10)
-        self.btn_quick_alpha = QPushButton("▶ Alpha Miner (Default)")
-        self.btn_quick_alpha.setProperty("primary", "true")
+        quick_row.setSpacing(8)
+        self.btn_quick_alpha = QPushButton("▶ Alpha Miner")
         self.btn_quick_alpha.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_quick_alpha.clicked.connect(self._quick_run_alpha)
 
-        self.btn_quick_ind = QPushButton("▶ Inductive Miner (0.0)")
-        self.btn_quick_ind.setProperty("discoAccent", "true")
+        self.btn_quick_heur = QPushButton("▶ Heuristics Miner")
+        self.btn_quick_heur.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quick_heur.clicked.connect(self._quick_run_heuristics)
+
+        self.btn_quick_ind = QPushButton("▶ Inductive Miner")
         self.btn_quick_ind.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_quick_ind.clicked.connect(self._quick_run_inductive)
 
         quick_row.addWidget(self.btn_quick_alpha)
+        quick_row.addWidget(self.btn_quick_heur)
         quick_row.addWidget(self.btn_quick_ind)
+
+        self.btn_quick_all = QPushButton("⚡ Jalankan && Bandingkan Ketiga Algoritma Sekaligus")
+        self.btn_quick_all.setProperty("discoAccent", "true")
+        self.btn_quick_all.setMinimumHeight(34)
+        self.btn_quick_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quick_all.clicked.connect(self._emit_compare_all)
 
         lc_lay.addWidget(lc_title)
         lc_lay.addWidget(self.lbl_idle_log)
         lc_lay.addSpacing(4)
         lc_lay.addLayout(quick_row)
+        lc_lay.addWidget(self.btn_quick_all)
         ic_lay.addWidget(launch_card)
         self.left_stack.addWidget(idle_canvas)  # index 0
 
         # Page 1: Interactive PetriNetViewer
         self.petri_viewer = PetriNetViewer(self)
         self.left_stack.addWidget(self.petri_viewer)  # index 1
+
+        # Page 2: Side-by-side 3-Algorithm Comparison Table (Quality Evaluation + Structural Metrics)
+        cmp_scroll = QScrollArea()
+        cmp_scroll.setWidgetResizable(True)
+        cmp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        cmp_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        cmp_page = QWidget()
+        cmp_page.setProperty("surface", "true")
+        cmp_page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        cmp_lay = QVBoxLayout(cmp_page)
+        cmp_lay.setContentsMargins(20, 16, 20, 20)
+        cmp_lay.setSpacing(14)
+
+        cmp_hdr_row = QHBoxLayout()
+        cmp_title = QLabel("Tabel Perbandingan Evaluasi Kualitas & Struktur Petri Net")
+        cmp_title.setProperty("role", "pageTitle")
+        cmp_hdr_row.addWidget(cmp_title)
+        cmp_hdr_row.addStretch()
+        self.btn_cmp_run_all = QPushButton("⚡ Jalankan Ketiga Algoritma")
+        self.btn_cmp_run_all.setProperty("primary", "true")
+        self.btn_cmp_run_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cmp_run_all.clicked.connect(self._emit_compare_all)
+        cmp_hdr_row.addWidget(self.btn_cmp_run_all)
+        cmp_lay.addLayout(cmp_hdr_row)
+
+        self.lbl_cmp_subtitle = QLabel("Menampilkan hasil evaluasi konsisten dengan metode bawaan PM4Py.")
+        self.lbl_cmp_subtitle.setProperty("role", "pageDesc")
+        self.lbl_cmp_subtitle.setWordWrap(True)
+        cmp_lay.addWidget(self.lbl_cmp_subtitle)
+
+        # Card A: Quality Evaluation Table (Exact Format: Parameter | Alpha Miner | Heuristics Miner | Inductive Miner)
+        qual_card = QFrame()
+        qual_card.setProperty("tableCard", "true")
+        qual_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        qc_lay = QVBoxLayout(qual_card)
+        qc_lay.setContentsMargins(0, 0, 0, 0)
+        qc_lay.setSpacing(0)
+        qc_lay.addWidget(_make_inspector_header("Evaluasi Kualitas Model (Soundness & 4 Dimensi PM4Py)"))
+        self._cmp_qual_model = DataFrameTableModel(parent=self, float_decimals=4)
+        self.tbl_cmp_qual = QTableView()
+        self.tbl_cmp_qual.setModel(self._cmp_qual_model)
+        self.tbl_cmp_qual.setMinimumHeight(188)
+        self.tbl_cmp_qual.setMaximumHeight(215)
+        self.tbl_cmp_qual.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        qc_lay.addWidget(self.tbl_cmp_qual)
+        cmp_lay.addWidget(qual_card)
+
+        # Card B: Structural Comparison Table (Place, Visible Transition, Silent Transition, Arc, Markings)
+        struct_card = QFrame()
+        struct_card.setProperty("tableCard", "true")
+        struct_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        sc2_lay = QVBoxLayout(struct_card)
+        sc2_lay.setContentsMargins(0, 0, 0, 0)
+        sc2_lay.setSpacing(0)
+        sc2_lay.addWidget(_make_inspector_header("Perbandingan Struktur Petri Net & Marking"))
+        self._cmp_struct_model = DataFrameTableModel(parent=self)
+        self.tbl_cmp_struct = QTableView()
+        self.tbl_cmp_struct.setModel(self._cmp_struct_model)
+        self.tbl_cmp_struct.setMinimumHeight(255)
+        self.tbl_cmp_struct.setMaximumHeight(280)
+        self.tbl_cmp_struct.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        sc2_lay.addWidget(self.tbl_cmp_struct)
+        cmp_lay.addWidget(struct_card)
+
+        # Card C: Detailed Soundness & Comparative Summary Notes
+        self.lbl_cmp_notes = QLabel(
+            "Jalankan ketiga algoritma untuk melihat rincian status soundness dan perbandingan kualitas secara berdampingan."
+        )
+        self.lbl_cmp_notes.setProperty("role", "notesBox")
+        self.lbl_cmp_notes.setWordWrap(True)
+        self.lbl_cmp_notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        cmp_lay.addWidget(self.lbl_cmp_notes)
+        cmp_lay.addStretch()
+
+        cmp_scroll.setWidget(cmp_page)
+        self.left_stack.addWidget(cmp_scroll)  # index 2
 
         left_lay.addWidget(self.left_stack, stretch=1)
         split_lay.addWidget(left_area, stretch=1)
@@ -165,7 +316,7 @@ class DiscoveryPage(QWidget):
         dock = QFrame()
         dock.setObjectName("discoInspector")
         dock.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        dock.setFixedWidth(392)
+        dock.setFixedWidth(416)
         dock_outer = QVBoxLayout(dock)
         dock_outer.setContentsMargins(0, 0, 0, 0)
         dock_outer.setSpacing(0)
@@ -197,20 +348,27 @@ class DiscoveryPage(QWidget):
         seg_lay.setContentsMargins(2, 2, 2, 2)
         seg_lay.setSpacing(2)
 
-        self.btn_alpha = QPushButton("Alpha Miner")
+        self.btn_alpha = QPushButton("Alpha")
         self.btn_alpha.setProperty("segment", "left")
         self.btn_alpha.setCheckable(True)
         self.btn_alpha.setChecked(True)
         self.btn_alpha.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_alpha.clicked.connect(lambda: self._select_algo(ALGO_ALPHA))
 
-        self.btn_inductive = QPushButton("Inductive Miner")
+        self.btn_heuristics = QPushButton("Heuristics")
+        self.btn_heuristics.setProperty("segment", "middle")
+        self.btn_heuristics.setCheckable(True)
+        self.btn_heuristics.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_heuristics.clicked.connect(lambda: self._select_algo(ALGO_HEURISTICS))
+
+        self.btn_inductive = QPushButton("Inductive")
         self.btn_inductive.setProperty("segment", "right")
         self.btn_inductive.setCheckable(True)
         self.btn_inductive.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_inductive.clicked.connect(lambda: self._select_algo(ALGO_INDUCTIVE))
 
         seg_lay.addWidget(self.btn_alpha)
+        seg_lay.addWidget(self.btn_heuristics)
         seg_lay.addWidget(self.btn_inductive)
         s1_lay.addWidget(seg_track)
 
@@ -251,7 +409,7 @@ class DiscoveryPage(QWidget):
         lbl_sc = QLabel("Cakupan Data:")
         lbl_sc.setProperty("role", "muted")
         self.cmb_scope = QComboBox()
-        self.cmb_scope.addItem("Seluruh Log (Utama)", "FULL")
+        self.cmb_scope.addItem("Seluruh Log (Default PM4Py)", "FULL")
         self.cmb_scope.addItem("Subset Case Identik", "SUBSET")
         self.cmb_scope.currentIndexChanged.connect(self._on_scope_changed)
 
@@ -282,10 +440,16 @@ class DiscoveryPage(QWidget):
 
         self.btn_run = QPushButton("▶  Jalankan Discovery && Evaluasi")
         self.btn_run.setProperty("discoAccent", "true")
-        self.btn_run.setMinimumHeight(36)
+        self.btn_run.setMinimumHeight(34)
         self.btn_run.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_run.clicked.connect(self._emit_run)
         s1_lay.addWidget(self.btn_run)
+
+        self.btn_run_all_algos = QPushButton("⚡ Bandingkan Ketiga Algoritma")
+        self.btn_run_all_algos.setMinimumHeight(32)
+        self.btn_run_all_algos.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_run_all_algos.clicked.connect(self._emit_compare_all)
+        s1_lay.addWidget(self.btn_run_all_algos)
 
         self.lbl_mode_badge = QLabel("")
         self.lbl_mode_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -395,7 +559,7 @@ class DiscoveryPage(QWidget):
         self.btn_tab_interp.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_interp.clicked.connect(lambda: self._switch_detail_tab(0))
 
-        self.btn_tab_proto = QPushButton("Protokol & Diagnostik")
+        self.btn_tab_proto = QPushButton("Protokol && Struktur")
         self.btn_tab_proto.setProperty("segment", "right")
         self.btn_tab_proto.setCheckable(True)
         self.btn_tab_proto.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -429,6 +593,8 @@ class DiscoveryPage(QWidget):
             [
                 ("algo", "Fungsi"),
                 ("params", "Parameter"),
+                ("structure", "Struktur Net"),
+                ("markings", "Marking"),
                 ("scope", "Evaluasi"),
                 ("mapping", "Atribut"),
                 ("disc_time", "T. Discovery"),
@@ -470,7 +636,26 @@ class DiscoveryPage(QWidget):
         split_lay.addWidget(dock)
 
         self._update_algo_controls()
+        self._refresh_comparison_tables()
         self.content.setVisible(False)
+
+    # ==================== VIEW & CONTROL HANDLERS ====================
+
+    def _switch_canvas_mode(self, mode: str) -> None:
+        is_compare = mode == "compare"
+        self.btn_view_petri.setChecked(not is_compare)
+        self.btn_view_compare.setChecked(is_compare)
+        if is_compare:
+            self._refresh_comparison_tables()
+            self.left_stack.setCurrentIndex(2)
+        else:
+            self.left_stack.setCurrentIndex(1 if self._current_result is not None else 0)
+
+    def _activate_cached_model(self, algo_key: str) -> None:
+        self._select_algo(algo_key)
+        cached = self._algo_results.get(algo_key)
+        if cached is not None:
+            self._render_single_result(cached, switch_to_petri=True)
 
     def _switch_detail_tab(self, idx: int) -> None:
         self.detail_stack.setCurrentIndex(idx)
@@ -480,8 +665,12 @@ class DiscoveryPage(QWidget):
     def _select_algo(self, algo_key: str) -> None:
         self._selected_algo = algo_key
         self.btn_alpha.setChecked(algo_key == ALGO_ALPHA)
+        self.btn_heuristics.setChecked(algo_key == ALGO_HEURISTICS)
         self.btn_inductive.setChecked(algo_key == ALGO_INDUCTIVE)
         self._update_algo_controls()
+        # If this algorithm was already discovered on the current log, preview it immediately
+        if algo_key in self._algo_results and self.left_stack.currentIndex() == 1:
+            self._render_single_result(self._algo_results[algo_key], switch_to_petri=False)
 
     def _update_algo_controls(self) -> None:
         is_ind = self._selected_algo == ALGO_INDUCTIVE
@@ -508,6 +697,10 @@ class DiscoveryPage(QWidget):
         self._select_algo(ALGO_ALPHA)
         self._emit_run()
 
+    def _quick_run_heuristics(self) -> None:
+        self._select_algo(ALGO_HEURISTICS)
+        self._emit_run()
+
     def _quick_run_inductive(self) -> None:
         self._select_algo(ALGO_INDUCTIVE)
         self.spn_noise.setValue(0.00)
@@ -516,10 +709,17 @@ class DiscoveryPage(QWidget):
     def set_busy(self, busy: bool) -> None:
         has_log = self._log is not None
         self.btn_run.setEnabled((not busy) and has_log)
+        self.btn_run_all_algos.setEnabled((not busy) and has_log)
+        self.btn_cmp_run_all.setEnabled((not busy) and has_log)
         self.btn_quick_alpha.setEnabled((not busy) and has_log)
+        self.btn_quick_heur.setEnabled((not busy) and has_log)
         self.btn_quick_ind.setEnabled((not busy) and has_log)
+        self.btn_quick_all.setEnabled((not busy) and has_log)
         self.btn_alpha.setEnabled(not busy)
+        self.btn_heuristics.setEnabled(not busy)
         self.btn_inductive.setEnabled(not busy)
+        for ak, pb in self._cached_pills.items():
+            pb.setEnabled((not busy) and (ak in self._algo_results))
         is_ind = self._selected_algo == ALGO_INDUCTIVE
         self.spn_noise.setEnabled((not busy) and is_ind)
         self.sld_noise.setEnabled((not busy) and is_ind)
@@ -530,6 +730,7 @@ class DiscoveryPage(QWidget):
     def set_log(self, log: EventLogData) -> None:
         self._log = log
         self._current_result = None
+        self._algo_results.clear()
         self.clear_error()
         self.spn_subset_cases.setMaximum(max(5, log.total_cases))
         if log.total_cases < 10:
@@ -537,17 +738,20 @@ class DiscoveryPage(QWidget):
         self.lbl_idle_log.setText(
             f"Log aktif: {log.file_name} ({format_int_id(log.total_cases)} case · "
             f"{format_int_id(log.total_events)} event · {format_int_id(log.total_activities)} aktivitas).\n"
-            f"Pilih algoritma untuk memvisualisasikan Petri net dan menghitung kualitas model."
+            f"Pilih salah satu algoritma atau jalankan ketiganya sekaligus (Alpha, Heuristics, Inductive)."
         )
         self.clear_active_result()
+        self._refresh_comparison_tables()
         self._empty_wrap.setVisible(False)
         self.content.setVisible(True)
         self.set_busy(False)
 
     def clear_log(self) -> None:
         self._log = None
+        self._algo_results.clear()
         self.clear_active_result()
         self.clear_error()
+        self._refresh_comparison_tables()
         self.content.setVisible(False)
         self._empty_wrap.setVisible(True)
 
@@ -555,11 +759,16 @@ class DiscoveryPage(QWidget):
         """Reset displayed Petri net & metrics so stale results never remain on screen."""
         self._current_result = None
         self.petri_viewer.clear_diagram()
+        self.btn_view_petri.setChecked(True)
+        self.btn_view_compare.setChecked(False)
         self.left_stack.setCurrentIndex(0)
         self.lbl_mode_badge.setVisible(False)
         self.lbl_snd_badge.setText("Belum dievaluasi")
         self._set_badge_role(self.lbl_snd_badge, "countPill")
         self.lbl_snd_sub.setText("pm4py.check_soundness(net, im, fm)")
+        for ak, pb in self._cached_pills.items():
+            pb.setChecked(False)
+            pb.setEnabled(ak in self._algo_results)
         for _k, (vl, bar_g, sl) in self._metric_widgets.items():
             vl.setText("—")
             vl.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['text_muted']};")
@@ -584,15 +793,26 @@ class DiscoveryPage(QWidget):
         self.txt_err_detail.setVisible(vis)
         self.btn_err_detail.setText("Sembunyikan detail teknis" if vis else "Lihat detail teknis")
 
-    def _emit_run(self) -> None:
-        if self._log is None:
-            return
-        self.clear_error()
+    def _current_scope_args(self) -> tuple[float, int | None, float]:
         is_sub = self.cmb_scope.currentData() == "SUBSET"
         subset_n = int(self.spn_subset_cases.value()) if is_sub else None
         noise = float(self.spn_noise.value())
         snd_to = float(self.spn_timeout.value())
+        return noise, subset_n, snd_to
+
+    def _emit_run(self) -> None:
+        if self._log is None:
+            return
+        self.clear_error()
+        noise, subset_n, snd_to = self._current_scope_args()
         self.run_discovery_requested.emit(self._selected_algo, noise, subset_n, snd_to)
+
+    def _emit_compare_all(self) -> None:
+        if self._log is None:
+            return
+        self.clear_error()
+        noise, subset_n, snd_to = self._current_scope_args()
+        self.run_compare_all_requested.emit(noise, subset_n, snd_to)
 
     def _set_badge_role(self, lbl: QLabel, role: str) -> None:
         lbl.setProperty("role", role)
@@ -600,11 +820,36 @@ class DiscoveryPage(QWidget):
         lbl.style().polish(lbl)
 
     def set_discovery_result(self, res: DiscoveryModelResult, has_any_runs: bool = True) -> None:
-        """Render discovered Petri net on Left Canvas & populate Right Disco Inspector."""
+        """Store discovered model, update comparison tables, and render its Petri net & inspector."""
+        self._algo_results[res.algorithm_key] = res
+        self.btn_export_csv.setEnabled(has_any_runs)
+        self._refresh_comparison_tables()
+        self._render_single_result(res, switch_to_petri=True)
+
+    def set_compare_all_results(
+        self, results: dict[str, DiscoveryModelResult], has_any_runs: bool = True
+    ) -> None:
+        """Store all 3 discovered models, render active inspector, and switch directly to Comparison Table."""
+        self._algo_results.update(results)
+        self.btn_export_csv.setEnabled(has_any_runs)
+        preferred = results.get(ALGO_INDUCTIVE) or next(iter(results.values()), None)
+        if preferred is not None:
+            self._select_algo(preferred.algorithm_key)
+            self._render_single_result(preferred, switch_to_petri=False)
+        self._refresh_comparison_tables()
+        self._switch_canvas_mode("compare")
+
+    def _render_single_result(self, res: DiscoveryModelResult, switch_to_petri: bool = True) -> None:
         self._current_result = res
         self.clear_error()
-        self.left_stack.setCurrentIndex(1)
-        self.btn_export_csv.setEnabled(has_any_runs)
+        for ak, pb in self._cached_pills.items():
+            pb.setEnabled(ak in self._algo_results)
+            pb.setChecked(ak == res.algorithm_key)
+
+        if switch_to_petri:
+            self.btn_view_petri.setChecked(True)
+            self.btn_view_compare.setChecked(False)
+            self.left_stack.setCurrentIndex(1)
 
         if res.is_subset:
             self.lbl_mode_badge.setText(f"Mode: Subset Berbasis Case ({format_int_id(res.evaluated_cases)} case)")
@@ -615,15 +860,15 @@ class DiscoveryPage(QWidget):
             self._set_badge_role(self.lbl_mode_badge, "explorationBadge")
             self.lbl_mode_badge.setVisible(True)
         else:
-            self.lbl_mode_badge.setText("Protokol Baseline (Seluruh Event Log)")
+            self.lbl_mode_badge.setText("Parameter Default PM4Py (Seluruh Log)")
             self._set_badge_role(self.lbl_mode_badge, "countPill")
             self.lbl_mode_badge.setVisible(True)
 
-        # 1. Build & render Disco heatmap Petri net
+        # 1. Build & render textbook Petri net
         param_str = (
             ", ".join(f"{k}={v}" for k, v in res.parameters.items())
             if res.parameters
-            else "default"
+            else "default PM4Py"
         )
         diag_title = (
             f"{res.algorithm_label} ({param_str}) — {res.file_name} "
@@ -721,6 +966,13 @@ class DiscoveryPage(QWidget):
         mono = f"font-family:'{MONO_FONT_FAMILY}',Consolas,monospace;font-size:11.5px;"
         self._exec_labels["algo"].setText(f"<span style='{mono}'>{res.pm4py_discovery_call}</span>")
         self._exec_labels["params"].setText(param_str)
+        self._exec_labels["structure"].setText(
+            f"{res.place_count} place · {res.visible_transition_count} visible · "
+            f"{res.silent_transition_count} silent τ · {res.arc_count} arc"
+        )
+        self._exec_labels["markings"].setText(
+            f"IM={res.initial_marking_str}, FM={res.final_marking_str}"
+        )
         self._exec_labels["scope"].setText(
             f"{format_int_id(res.evaluated_cases)} case · {format_int_id(res.evaluated_events)} event · "
             f"{format_int_id(res.evaluated_activities)} akt."
@@ -732,6 +984,140 @@ class DiscoveryPage(QWidget):
         self._exec_labels["eval_time"].setText(f"{format_float_id(res.evaluation_seconds, 2)} detik")
         self._exec_labels["pm4py_ver"].setText(res.pm4py_version)
         self.lbl_interp.setText(res.interpretation_text)
+
+    # ==================== SIDE-BY-SIDE 3-ALGORITHM COMPARISON TABLES ====================
+
+    def _refresh_comparison_tables(self) -> None:
+        cols = [
+            (ALGO_ALPHA, "Alpha Miner"),
+            (ALGO_HEURISTICS, "Heuristics Miner"),
+            (ALGO_INDUCTIVE, "Inductive Miner"),
+        ]
+
+        def _fmt_snd(r: DiscoveryModelResult | None) -> str:
+            if r is None or r.soundness is None:
+                return "— (Belum dijalankan)"
+            s = r.soundness
+            if s.status == "Sound":
+                return "Sound (True)"
+            if s.status == "Not Sound":
+                return "Not Sound (False — lihat keterangan)"
+            return "N/A (Gagal/Timeout — lihat keterangan)"
+
+        def _fmt_mv(r: DiscoveryModelResult | None, attr: str) -> str:
+            if r is None:
+                return "—"
+            mv: MetricValue | None = getattr(r, attr, None)
+            if mv is None:
+                return "N/A"
+            if mv.is_available:
+                return mv.display
+            return f"N/A ({mv.failure_reason[:40]})" if mv.failure_reason else "N/A"
+
+        # 1. Exact Soal C Quality Comparison Table
+        qual_rows = []
+        for param_label, fn in (
+            ("Soundness", _fmt_snd),
+            ("Fitness", lambda r: _fmt_mv(r, "fitness")),
+            ("Precision", lambda r: _fmt_mv(r, "precision")),
+            ("Generalization", lambda r: _fmt_mv(r, "generalization")),
+            ("Simplicity", lambda r: _fmt_mv(r, "simplicity")),
+        ):
+            row: dict[str, str] = {"Parameter": param_label}
+            for ak, col_title in cols:
+                row[col_title] = fn(self._algo_results.get(ak))
+            qual_rows.append(row)
+
+        qual_df = pd.DataFrame(qual_rows)
+        self._cmp_qual_model.set_dataframe(qual_df)
+        configure_fast_table(self.tbl_cmp_qual, self._cmp_qual_model, row_height=29)
+        hh_q = self.tbl_cmp_qual.horizontalHeader()
+        hh_q.setStretchLastSection(False)
+        hh_q.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.tbl_cmp_qual.setColumnWidth(0, 155)
+        for c_i in range(1, 4):
+            hh_q.setSectionResizeMode(c_i, QHeaderView.ResizeMode.Stretch)
+
+        # 2. Soal B Structural Comparison Table
+        def _fmt_struct(r: DiscoveryModelResult | None, kind: str) -> str:
+            if r is None:
+                return "—"
+            if kind == "places":
+                return format_int_id(r.place_count)
+            if kind == "vis":
+                return format_int_id(r.visible_transition_count)
+            if kind == "sil":
+                return format_int_id(r.silent_transition_count)
+            if kind == "tot_t":
+                return format_int_id(r.transition_count)
+            if kind == "arcs":
+                return format_int_id(r.arc_count)
+            if kind == "im":
+                return r.initial_marking_str
+            if kind == "fm":
+                return r.final_marking_str
+            if kind == "params":
+                return (
+                    ", ".join(f"{k}={v}" for k, v in r.parameters.items())
+                    if r.parameters
+                    else "default PM4Py"
+                )
+            return "—"
+
+        struct_rows = []
+        for s_label, s_key in (
+            ("Jumlah Place", "places"),
+            ("Visible Transition (Aktivitas)", "vis"),
+            ("Silent Transition (τ)", "sil"),
+            ("Total Transition", "tot_t"),
+            ("Jumlah Arc", "arcs"),
+            ("Initial Marking", "im"),
+            ("Final Marking", "fm"),
+            ("Parameter PM4Py", "params"),
+        ):
+            row = {"Komponen Petri Net": s_label}
+            for ak, col_title in cols:
+                row[col_title] = _fmt_struct(self._algo_results.get(ak), s_key)
+            struct_rows.append(row)
+
+        struct_df = pd.DataFrame(struct_rows)
+        self._cmp_struct_model.set_dataframe(struct_df)
+        configure_fast_table(self.tbl_cmp_struct, self._cmp_struct_model, row_height=27)
+        hh_s = self.tbl_cmp_struct.horizontalHeader()
+        hh_s.setStretchLastSection(False)
+        hh_s.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.tbl_cmp_struct.setColumnWidth(0, 195)
+        for c_i in range(1, 4):
+            hh_s.setSectionResizeMode(c_i, QHeaderView.ResizeMode.Stretch)
+
+        # 3. Subtitle & Diagnostic Summary Notes
+        if self._log is not None:
+            self.lbl_cmp_subtitle.setText(
+                f"Event Log Evaluasi: {self._log.file_name} ({format_int_id(self._log.total_cases)} case, "
+                f"{format_int_id(self._log.total_events)} event, {format_int_id(self._log.total_activities)} aktivitas)  ·  "
+                f"Model terhitung: {len(self._algo_results)}/3 algoritma"
+            )
+
+        note_lines: list[str] = []
+        for ak in ALL_ALGORITHMS:
+            r = self._algo_results.get(ak)
+            if r is None:
+                continue
+            snd_txt = r.soundness.status if r.soundness else "N/A"
+            diag_extra = ""
+            if r.soundness and r.soundness.status == "Not Sound" and r.soundness.diagnostics:
+                diag_extra = f" — Diagnostik Woflan: {r.soundness.diagnostics[-1]}"
+            elif r.soundness and r.soundness.status == "Sound":
+                diag_extra = " — Workflow net sound (bebas deadlock, proper completion, tanpa dead task)."
+            elif r.soundness and r.soundness.failure_reason:
+                diag_extra = f" — {r.soundness.failure_reason}"
+            note_lines.append(f"• {r.algorithm_label}: Soundness = {snd_txt}{diag_extra}")
+
+        self.lbl_cmp_notes.setText(
+            "\n".join(note_lines)
+            if note_lines
+            else "Klik '⚡ Jalankan Ketiga Algoritma' untuk mengisi tabel perbandingan Alpha Miner, Heuristics Miner, dan Inductive Miner secara otomatis."
+        )
 
     def _prompt_export_csv(self) -> None:
         if self._log is None:

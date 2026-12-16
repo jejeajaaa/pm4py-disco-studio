@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import os
+import re
 import sys
 import time
 import warnings
@@ -14,6 +16,87 @@ import pandas as pd
 import pm4py
 
 from core.models import AttributeMapping, EventLogData, ValidationInfo
+
+_XES_EVENT_TS_RE = re.compile(
+    rb'key="time:timestamp"\s+value="[^"]*?(Z|[+-]\d{2}:?\d{2})"'
+)
+_STR_TZ_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})\s*$")
+
+
+def _parse_tz_token_minutes(tok: str | bytes) -> int:
+    s = tok.decode("ascii", "ignore").strip() if isinstance(tok, bytes) else tok.strip()
+    if not s or s == "Z" or s == "z":
+        return 0
+    sign = -1 if s[0] == "-" else 1
+    digits = s[1:].replace(":", "")
+    if len(digits) >= 4 and digits[:4].isdigit():
+        return sign * (int(digits[:2]) * 60 + int(digits[2:4]))
+    return 0
+
+
+def _extract_xes_tz_offsets_minutes(file_path: str, expected_events: int) -> np.ndarray | None:
+    """Extract per-event timezone offset (in minutes from UTC) directly from raw XES / XES.GZ."""
+    if expected_events <= 0 or not file_path or not os.path.isfile(file_path):
+        return None
+    offsets: list[int] = []
+    opener = gzip.open if file_path.lower().endswith(".gz") else open
+    try:
+        in_event = False
+        with opener(file_path, "rb") as fh:
+            for line in fh:
+                if not in_event:
+                    if b"<event" in line:
+                        in_event = True
+                        if b"</event>" in line:
+                            m = _XES_EVENT_TS_RE.search(line)
+                            offsets.append(_parse_tz_token_minutes(m.group(1)) if m else 0)
+                            in_event = False
+                else:
+                    if b'key="time:timestamp"' in line:
+                        m = _XES_EVENT_TS_RE.search(line)
+                        if m:
+                            offsets.append(_parse_tz_token_minutes(m.group(1)))
+                    if b"</event>" in line:
+                        in_event = False
+        if len(offsets) == expected_events:
+            return np.asarray(offsets, dtype=np.int16)
+    except Exception:
+        return None
+    return None
+
+
+def _infer_series_tz_offsets_minutes(ts_col: pd.Series) -> np.ndarray:
+    """Infer per-row timezone offsets in minutes from a timestamp Series prior to UTC conversion."""
+    n = len(ts_col)
+    if n == 0:
+        return np.zeros(0, dtype=np.int16)
+    if isinstance(ts_col.dtype, pd.DatetimeTZDtype):
+        if str(ts_col.dt.tz) == "UTC":
+            return np.zeros(n, dtype=np.int16)
+        valid = ts_col.notna()
+        out = np.zeros(n, dtype=np.int16)
+        if bool(valid.any()):
+            loc_naive = ts_col.loc[valid].dt.tz_localize(None)
+            utc_naive = ts_col.loc[valid].dt.tz_convert("UTC").dt.tz_localize(None)
+            mins = ((loc_naive - utc_naive).dt.total_seconds() // 60).to_numpy(dtype=np.int16)
+            out[valid.to_numpy()] = mins
+        return out
+
+    # Object or string series (ISO strings or datetime objects)
+    first_valid = ts_col.dropna().iloc[0] if ts_col.notna().any() else None
+    if isinstance(first_valid, str):
+        extracted = ts_col.astype(str).str.extract(_STR_TZ_RE, expand=False).fillna("Z")
+        uniq = {val: _parse_tz_token_minutes(val) for val in extracted.unique()}
+        return extracted.map(uniq).to_numpy(dtype=np.int16)
+    if hasattr(first_valid, "utcoffset"):
+        vals = [
+            int(v.utcoffset().total_seconds() // 60)
+            if (v is not None and not pd.isna(v) and getattr(v, "utcoffset", lambda: None)() is not None)
+            else 0
+            for v in ts_col.tolist()
+        ]
+        return np.asarray(vals, dtype=np.int16)
+    return np.zeros(n, dtype=np.int16)
 
 REQUIRED_COLUMNS = ("case:concept:name", "concept:name", "time:timestamp")
 ORDERING_POLICY = (
@@ -263,6 +346,9 @@ def prepare_log_data(
         progress_cb(72, "Menyeragamkan timestamp (UTC) dan urutan event…")
 
     ts_col = work_df["time:timestamp"]
+    if "_orig_tz_offset_min" not in work_df.columns or len(work_df["_orig_tz_offset_min"]) != n_rows:
+        work_df["_orig_tz_offset_min"] = _infer_series_tz_offsets_minutes(ts_col)
+
     if isinstance(ts_col.dtype, pd.DatetimeTZDtype) and str(ts_col.dt.tz) == "UTC":
         ts = ts_col
     else:
@@ -404,8 +490,12 @@ def prepare_log_data(
 
 def remap_loaded_log(log: EventLogData, mapping: AttributeMapping) -> EventLogData:
     """Re-apply custom attribute mapping onto an already loaded DataFrame without re-reading disk."""
-    base_cols = [c for c in log.df.columns if not str(c).startswith("_")]
-    clean_df = log.df[base_cols].copy()
+    keep_cols = [
+        c for c in log.df.columns if (not str(c).startswith("_")) or c == "_orig_tz_offset_min"
+    ]
+    clean_df = log.df[keep_cols].copy()
+    if "_orig_idx" in log.df.columns:
+        clean_df = clean_df.iloc[np.argsort(log.df["_orig_idx"].to_numpy())].reset_index(drop=True)
     return prepare_log_data(
         df=clean_df,
         file_path=log.file_path,
@@ -474,6 +564,11 @@ def load_xes_file(
         raise LoadCancelledError("Proses dibatalkan oleh pengguna.")
 
     eff_mapping = mapping if mapping is not None else auto_detect_mapping(list(df.columns))
+    if eff_mapping.timestamp_col == "time:timestamp":
+        xes_tz = _extract_xes_tz_offsets_minutes(file_path, len(df))
+        if xes_tz is not None:
+            df["_orig_tz_offset_min"] = xes_tz
+
     log_data = prepare_log_data(
         df=df,
         file_path=file_path,

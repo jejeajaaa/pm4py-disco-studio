@@ -13,6 +13,8 @@ hasil_ekspor/
 # Large external datasets (keep tests/synthetic_edge_cases.xes tracked)
 *.xes.gz
 BPI Challenge*.xes
+BPI_Challenge*.xes
+BPIC2012_*.xes
 Sepsis Cases*.xes
 
 # OS / IDE files
